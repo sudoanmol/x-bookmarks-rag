@@ -41,6 +41,8 @@ def mcp_index(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RAW_DIR", tmp_path / "data" / "raw")
     monkeypatch.setattr(config, "MEDIA_DIR", tmp_path / "data" / "media")
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "data" / "bookmarks.db")
+    monkeypatch.setattr(config, "SYNC_LOG", tmp_path / "data" / "sync.log")
+    monkeypatch.setattr(config, "SYNC_LOCK", tmp_path / "data" / "sync.lock")
     monkeypatch.setattr(config, "CONFIG_DIR", tmp_path / "cfg")
     monkeypatch.setattr(config, "STATE_PATH", tmp_path / "cfg" / "state.json")
     monkeypatch.setattr(
@@ -81,6 +83,8 @@ def test_server_lists_the_tools():
         "list_bookmarks",
         "get_bookmark",
         "read_document",
+        "sync_bookmarks",
+        "sync_status",
     }
 
 
@@ -256,3 +260,37 @@ def test_list_bookmarks_is_newest_saved_first_and_filters(mcp_index):
     assert {b.author for b in mcp_server.list_bookmarks(author="alice").bookmarks} == {"@alice"}
     assert mcp_server.list_bookmarks(saved_after=date(2999, 1, 1)).bookmarks == []
     assert mcp_server.list_bookmarks(limit=1).next_offset == 1
+
+
+def test_sync_status_shows_why_the_last_run_failed(mcp_index, monkeypatch):
+    from x_bookmarks_rag import sync as sync_mod
+
+    monkeypatch.setattr(sync_mod, "services", lambda: {"x_session": "ready"})
+    sync_mod.record(
+        sync_started_at="2026-11-20T10:00:00+00:00", sync_finished_at="2026-11-20T10:05:00+00:00",
+        sync_stage="", sync_failed="capture",
+    )
+    config.SYNC_LOG.write_text("capture\nSession expired. Run `xbm login`.\n")
+
+    status = mcp_server.sync_status()
+    assert status.state == "failed"
+    assert status.failed_stages == ["capture"]
+    assert status.log_tail[-1] == "Session expired. Run `xbm login`."
+    assert status.counts["bookmarks"] > 0
+
+
+def test_sync_bookmarks_starts_one_detached_sync(mcp_index, monkeypatch):
+    from x_bookmarks_rag import sync as sync_mod
+
+    started = []
+    monkeypatch.setattr(sync_mod, "services", lambda: {})
+    monkeypatch.setattr(sync_mod.subprocess, "Popen", lambda args, **kw: started.append((args, kw)))
+
+    assert mcp_server.sync_bookmarks().started
+    args, kw = started[0]
+    assert args[0].endswith("/xbm") and args[1:] == ["sync"]
+    assert kw["start_new_session"]
+
+    with sync_mod.lock():
+        assert not mcp_server.sync_bookmarks().started
+    assert len(started) == 1

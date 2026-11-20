@@ -12,6 +12,7 @@ from . import chunk as chunk_mod
 from . import db
 from . import index as index_mod
 from . import search as search_mod
+from . import sync as sync_mod
 from .extract import READABLE_SQL
 from .parse import normalize_url
 
@@ -152,6 +153,28 @@ class DocumentRead(BaseModel):
     text: str | None = None
 
 
+class SyncStatus(BaseModel):
+    # running, ok, failed, interrupted (the process died mid-run), or never.
+    state: Literal["running", "ok", "failed", "interrupted", "never"]
+    stage: str | None
+    started_at: str | None
+    finished_at: str | None
+    failed_stages: list[str]
+    # When a capture last finished cleanly. Bookmarks saved later are not searchable yet.
+    last_sync: str | None
+    counts: dict[str, int]
+    # "ready", or what is wrong and who can fix it.
+    services: dict[str, str]
+    # The end of the sync log, when the last run failed or was interrupted.
+    log_tail: list[str] | None
+
+
+class SyncStarted(BaseModel):
+    started: bool
+    message: str
+    status: SyncStatus
+
+
 server = MCPServer(
     "x-bookmarks",
     description=(
@@ -175,7 +198,10 @@ server = MCPServer(
         "holds more: call it with a query to get the best passages inside, or page through "
         "with offset. Never page through a long document when a query would do.\n"
         "Search results carry last_sync. Bookmarks saved after it are not indexed yet; say so "
-        "when it matters."
+        "when it matters.\n"
+        "5. sync_bookmarks fetches new bookmarks and indexes them in the background, which takes "
+        "minutes. Call sync_status to follow it; a failed run says which stage broke and why. "
+        "Some fixes need the owner, such as `xbm login` when the X session expires."
     ),
 )
 
@@ -499,6 +525,53 @@ def read_document(
         )
     finally:
         conn.close()
+
+
+def _sync_status() -> SyncStatus:
+    conn = index_mod.connect()
+    try:
+        state = sync_mod.outcome(conn, sync_mod.running())
+        failed = db.get_state(conn, "sync_failed")
+        return SyncStatus(
+            state=state,
+            stage=db.get_state(conn, "sync_stage") or None,
+            started_at=db.get_state(conn, "sync_started_at"),
+            finished_at=db.get_state(conn, "sync_finished_at"),
+            failed_stages=failed.split(",") if failed else [],
+            last_sync=db.get_state(conn, "last_sync_at"),
+            counts=sync_mod.coverage(conn),
+            services=sync_mod.services(),
+            log_tail=sync_mod.log_tail() if state in ("failed", "interrupted") else None,
+        )
+    finally:
+        conn.close()
+
+
+@server.tool()
+def sync_status() -> SyncStatus:
+    """Whether a sync is running, how the last one ended, and what is indexed.
+
+    counts covers bookmarks, readable pages, captioned photos, transcribed
+    videos, and embedded chunks. services says which outside services are
+    ready; anything else names the fix.
+    """
+    return _sync_status()
+
+
+@server.tool()
+def sync_bookmarks() -> SyncStarted:
+    """Fetch new bookmarks from X, enrich them, and index them.
+
+    Starts the sync in the background and returns at once; it takes minutes.
+    Follow it with sync_status. Only one sync runs at a time.
+    """
+    started = sync_mod.start()
+    message = (
+        "Sync started. Call sync_status to follow it."
+        if started
+        else "A sync is already running. Call sync_status to follow it."
+    )
+    return SyncStarted(started=started, message=message, status=_sync_status())
 
 
 def main() -> None:
