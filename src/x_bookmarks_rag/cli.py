@@ -496,8 +496,12 @@ def search(
         console.print(f"    [blue]{hit.url}[/blue]\n")
 
 
-def launchd_plist(xbm: str, log: Path, hour: int) -> bytes:
-    """A launchd job that syncs daily and raises a notification when sync fails."""
+def launchd_plist(xbm: str, log: Path, hour: int, path: str) -> bytes:
+    """A launchd job that syncs daily and raises a notification when sync fails.
+
+    launchd starts jobs with a bare PATH, so `path` must reach ffprobe and
+    ffmpeg, which transcription runs.
+    """
     alert = 'display notification "Check the log. Run xbm login if the session expired." with title "xbm sync failed"'
     command = f"{shlex.quote(xbm)} sync >> {shlex.quote(str(log))} 2>&1 || osascript -e {shlex.quote(alert)}"
     return plistlib.dumps(
@@ -505,6 +509,7 @@ def launchd_plist(xbm: str, log: Path, hour: int) -> bytes:
             "Label": "com.x-bookmarks.sync",
             "ProgramArguments": ["/bin/sh", "-c", command],
             "StartCalendarInterval": {"Hour": hour, "Minute": 0},
+            "EnvironmentVariables": {"PATH": path},
         }
     )
 
@@ -512,11 +517,15 @@ def launchd_plist(xbm: str, log: Path, hour: int) -> bytes:
 @app.command(rich_help_panel="Setup")
 def schedule(hour: int = typer.Option(3, "--hour", min=0, max=23, help="Hour of the day to sync.")) -> None:
     """Print a launchd job for a daily sync. See the README to enable it."""
-    xbm = shutil.which("xbm")
+    xbm, ffprobe = shutil.which("xbm"), shutil.which("ffprobe")
     if not xbm:
         console.print("[red]xbm is not on PATH. Install it as a uv tool first.[/red]")
         raise typer.Exit(1)
-    typer.echo(launchd_plist(xbm, config.SYNC_LOG, hour).decode(), nl=False)
+    if not ffprobe:
+        console.print("[red]ffprobe is not on PATH. Run `brew install ffmpeg` first.[/red]")
+        raise typer.Exit(1)
+    path = f"{Path(ffprobe).parent}:/usr/bin:/bin:/usr/sbin:/sbin"
+    typer.echo(launchd_plist(xbm, config.SYNC_LOG, hour, path).decode(), nl=False)
 
 
 @app.command(name="eval", rich_help_panel="Pipeline stages")

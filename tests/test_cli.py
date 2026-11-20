@@ -84,12 +84,13 @@ def test_the_schedule_is_a_daily_job_that_alerts_on_failure(tmp_path):
 
     from x_bookmarks_rag import cli
 
-    job = plistlib.loads(cli.launchd_plist("/bin/xbm", tmp_path / "sync log", 3))
+    job = plistlib.loads(cli.launchd_plist("/bin/xbm", tmp_path / "sync log", 3, "/opt/homebrew/bin:/usr/bin"))
 
     assert job["StartCalendarInterval"] == {"Hour": 3, "Minute": 0}
     command = job["ProgramArguments"][2]
     assert command.startswith("/bin/xbm sync >> ")
     assert "|| osascript" in command
+    assert job["EnvironmentVariables"]["PATH"] == "/opt/homebrew/bin:/usr/bin"
 
 
 def test_sync_records_how_the_run_ended(stages, monkeypatch):
