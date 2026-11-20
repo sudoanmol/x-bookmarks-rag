@@ -333,6 +333,9 @@ Each of these cost real time. Do not rediscover them.
     source file. Install its browser with
     `~/.local/share/uv/tools/x-bookmarks-rag/bin/playwright install chromium`.
     `.venv` has no browser, so run `xbm extract`, not `uv run xbm extract`.
+    A `--force` reinstall can upgrade Playwright, which then wants a browser
+    build that is not downloaded: every extract worker crashed on 2026-11-20.
+    `xbm status` and `sync_status` launch the browser to catch this.
 29. **A Google Sheet renders no readable text**, even at `/htmlview`. Public
     sheets export as CSV without a login, so `extract_sheet` skips the browser.
     It reads the first tab only, and private sheets fail with a 401.

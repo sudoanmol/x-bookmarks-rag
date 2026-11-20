@@ -111,10 +111,25 @@ def services() -> dict[str, str]:
         out["ollama"] = f"missing: `ollama pull {' '.join(missing)}`" if missing else "ready"
     except Exception:
         out["ollama"] = "not running (caption, translate, index, search)"
+    out["browser"] = _browser()
     out["ffmpeg"] = "ready" if shutil.which("ffprobe") else "missing: `brew install ffmpeg` (transcribe)"
     modal = (Path.home() / ".modal.toml").exists() or bool(os.environ.get("MODAL_TOKEN_ID"))
     out["modal"] = "ready" if modal else "not set up: only `--modal` backfills need it (`modal setup`)"
     return out
+
+
+def _browser() -> str:
+    """Launch the headless browser extract uses. A Playwright upgrade (say, a
+    `uv tool install --force`) wants a browser build that is not downloaded yet."""
+    from playwright.sync_api import sync_playwright
+
+    try:
+        with sync_playwright() as pw:
+            pw.chromium.launch(headless=True).close()
+        return "ready"
+    except Exception:
+        fix = Path(sys.executable).with_name("playwright")
+        return f"missing: run `{fix} install chromium` (capture, extract)"
 
 
 def coverage(conn: sqlite3.Connection) -> dict[str, int]:
