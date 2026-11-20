@@ -349,6 +349,12 @@ Each of these cost real time. Do not rediscover them.
     another model was likely still loaded froze the Mac and needed a hard
     restart. Ollama keeps a model loaded for 5 minutes, so `local_captioner`
     unloads it (`keep_alive=0`) before Whisper starts.
+34. **`gemma4:e4b` never answers `ENGLISH`.** It repeats English text instead,
+    and on long English text it drops lines, such as a caption's `Image:`
+    line. `translate.keep_original` keeps the source when the reply is 95%
+    similar or under 60% of its length. Against Groq's 47 cached answers this
+    took agreement on "English or not" from 18 to 43, with 84% word overlap on
+    the real translations.
 
 ---
 

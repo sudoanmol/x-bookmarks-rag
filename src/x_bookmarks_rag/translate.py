@@ -7,6 +7,8 @@ so BM25 and the embedding both see English.
 
 from __future__ import annotations
 
+import difflib
+import html
 import re
 import sqlite3
 from collections.abc import Callable
@@ -66,6 +68,27 @@ def pieces(text: str) -> list[str]:
     return out
 
 
+def keep_original(piece: str, reply: str) -> bool:
+    """The piece is English already, or the reply cannot be its translation.
+
+    gemma4:e4b never answers ENGLISH: it repeats English text, sometimes with
+    entities decoded or blank lines added. A real translation shares almost
+    nothing with its source, so 95% similarity cannot be one. It also drops
+    lines from long English text, such as a caption's Image: line. English
+    runs longer than CJK and about as long as Spanish, so a reply under 60% of
+    the source's length lost content.
+    """
+    def norm(text: str) -> str:
+        return " ".join(html.unescape(text).split())
+
+    source, answer = norm(piece), norm(reply)
+    return (
+        reply == ENGLISH
+        or len(answer) < 0.6 * len(source)
+        or difflib.SequenceMatcher(None, source, answer).ratio() >= 0.95
+    )
+
+
 def ollama_translator(chat=ollama.chat) -> Translator:
     """One call per piece. Returns None when every piece is already English."""
 
@@ -80,9 +103,9 @@ def ollama_translator(chat=ollama.chat) -> Translator:
 
     def translate(text: str) -> str | None:
         parts = [(p, ask(p)) for p in pieces(text)]
-        if all(reply == ENGLISH for _p, reply in parts):
+        if all(keep_original(p, reply) for p, reply in parts):
             return None
-        return "\n\n".join(p if reply == ENGLISH else reply for p, reply in parts)
+        return "\n\n".join(p if keep_original(p, reply) else reply for p, reply in parts)
 
     return translate
 

@@ -63,10 +63,11 @@ def test_english_text_translates_to_none():
 
 def test_pieces_join_and_english_pieces_keep_their_text():
     text = "字" * 1000 + "\n\n" + "plain English here " * 60
-    chat, calls = ollama(["Character", "ENGLISH"])
+    english = "One character after another. " * 40
+    chat, calls = ollama([english, "ENGLISH"])
     out = translate_mod.ollama_translator(chat)(text)
     assert len(calls) == 2
-    assert out == "Character\n\n" + ("plain English here " * 60)
+    assert out == english.strip() + "\n\n" + ("plain English here " * 60)
 
 
 def test_index_stores_english_and_keeps_the_original(indexed):  # noqa: F811
@@ -90,3 +91,19 @@ def test_index_stores_english_and_keeps_the_original(indexed):  # noqa: F811
 
     hits = search_mod.search(conn, "demo clip english", limit=3)
     assert hits and hits[0].tweet_id == "1002"
+
+
+def test_text_given_back_unchanged_is_english():
+    chat, _ = ollama(["@a: idea -> claude code -> prod\n\n"])
+    assert translate_mod.ollama_translator(chat)("@a: idea -&gt; claude code -&gt; prod") is None
+
+
+def test_a_real_translation_is_kept():
+    chat, _ = ollama(["@a: My stack is simple."])
+    assert translate_mod.ollama_translator(chat)("@a: 俺のスタックはシンプル。") == "@a: My stack is simple."
+
+
+def test_a_reply_that_drops_content_keeps_the_original():
+    source = "@a: Reply\nImage: A screenshot of a Reddit post with an upvote count of two"
+    chat, _ = ollama(["@a: Reply"])
+    assert translate_mod.ollama_translator(chat)(source) is None
