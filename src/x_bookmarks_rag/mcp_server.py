@@ -17,6 +17,7 @@ from .parse import normalize_url
 
 PAGE_CHARS = 12_000
 PASSAGE_LIMIT = 5
+LIST_TEXT_CHARS = 280
 
 Source = Literal["post", "quote", "article", "link", "image", "video"]
 SOURCES = (
@@ -26,6 +27,10 @@ SOURCES = (
     "video: a video's spoken words, with [m:ss] timestamps."
 )
 SearchLimit = Annotated[int, Field(ge=1, le=50, description="Maximum number of bookmarks to return.")]
+SavedAfter = Annotated[
+    date | None,
+    Field(description="Bookmarks first seen by a sync on or after this date. Only as exact as the sync schedule."),
+]
 Offset = Annotated[int, Field(ge=0, description="Character offset for document paging.")]
 
 
@@ -34,11 +39,12 @@ class SearchHit(BaseModel):
     url: str
     author: str
     created_at: str | None
-    score: float
+    matched: str
     best_source: str
-    best_chunk: str
+    snippet: str
     best_source_text: str | None
     best_ref: str | None
+    best_position: int
     chunk_count: int
     word_count: int
     media: list[str]
@@ -50,6 +56,22 @@ class SearchResponse(BaseModel):
     # When the owner last synced. Bookmarks saved after this are not searchable yet.
     last_sync: str | None
     hits: list[SearchHit]
+
+
+class BookmarkSummary(BaseModel):
+    tweet_id: str
+    url: str
+    author: str
+    created_at: str | None
+    # The sync that first saw it. Bookmarks from the first sync share its date.
+    saved_by: str
+    text: str
+    chunk_count: int
+
+
+class BookmarkList(BaseModel):
+    bookmarks: list[BookmarkSummary]
+    next_offset: int | None
 
 
 class Author(BaseModel):
@@ -114,13 +136,13 @@ class DocumentPassage(BaseModel):
     source: str
     ref: str
     position: int
-    score: float
+    matched: str | None = None
     text: str
     source_text: str | None = None
 
 
 class DocumentRead(BaseModel):
-    mode: Literal["page", "search"]
+    mode: Literal["page", "search", "around"]
     documents: list[DocumentInfo]
     query: str | None = None
     passages: list[DocumentPassage] = Field(default_factory=list)
@@ -141,13 +163,17 @@ server = MCPServer(
         "linked pages and X Articles, OCR text and descriptions of photos, and timestamped "
         "transcripts of videos. Foreign text is indexed in English; best_source_text and "
         "source_text hold the original.\n"
-        "1. search_bookmarks finds bookmarks. It returns one passage per bookmark: the one "
-        "that matched best. Filter by author, source, or post date (after, before).\n"
-        "2. get_bookmark returns the full post, quoted post, links, and media with captions.\n"
-        "3. read_document reads the page or transcript behind a bookmark. A hit whose "
-        "chunk_count is above 1 or whose word_count is large has more than the passage shown: "
-        "call read_document with a query to get the best passages inside it, or page through "
-        "it with offset. Never page through a long document when a query would do.\n"
+        "1. search_bookmarks finds bookmarks. It returns one snippet per bookmark, cut from "
+        "the passage that matched best, and says whether it matched by keyword, meaning, or "
+        "both. Filter by author, source, post date (after, before), or saved_after.\n"
+        "2. list_bookmarks browses without a query, newest saved first, with the same filters.\n"
+        "3. get_bookmark returns the full post, quoted post, links, and media with captions.\n"
+        "4. read_document reads the page or transcript behind a bookmark. For a hit from an "
+        "article, link, or video, pass best_ref and best_position to read that whole passage "
+        "and its neighbours; for a post, quote, or image hit, get_bookmark has the full text. "
+        "A hit whose chunk_count is above 1 or whose word_count is large "
+        "holds more: call it with a query to get the best passages inside, or page through "
+        "with offset. Never page through a long document when a query would do.\n"
         "Search results carry last_sync. Bookmarks saved after it are not indexed yet; say so "
         "when it matters."
     ),
@@ -158,7 +184,7 @@ def _open_index():
     conn = index_mod.connect()
     if not conn.execute("SELECT COUNT(*) FROM chunk_vec").fetchone()[0]:
         conn.close()
-        raise ValueError("The bookmark index is empty. Run `uv run xbm index` first.")
+        raise ValueError("The bookmark index is empty. Run `xbm index` first.")
     return conn
 
 
@@ -170,16 +196,18 @@ def search_bookmarks(
     source: Annotated[Source | None, Field(description=f"Search one content type. {SOURCES}")] = None,
     after: Annotated[date | None, Field(description="Posts made on or after this date.")] = None,
     before: Annotated[date | None, Field(description="Posts made before this date.")] = None,
+    saved_after: SavedAfter = None,
 ) -> SearchResponse:
     """Search bookmarks in natural language. Hybrid: meaning and exact words.
 
-    Returns one passage per bookmark, the best match, with chunk_count and
+    Returns one snippet per bookmark, from its best match, with chunk_count and
     word_count telling how much more the bookmark holds.
     """
     conn = _open_index()
     try:
         hits = search_mod.search(
-            conn, query, limit=limit, author=author, source=source, after=after, before=before
+            conn, query, limit=limit, author=author, source=source, after=after, before=before,
+            saved_after=saved_after,
         )
         last_sync = db.get_state(conn, "last_sync_at")
     finally:
@@ -193,11 +221,14 @@ def search_bookmarks(
                 url=hit.url,
                 author=hit.author,
                 created_at=hit.created_at,
-                score=hit.score,
+                matched=hit.matched,
                 best_source=hit.best_source,
-                best_chunk=hit.best_chunk,
-                best_source_text=hit.best_source_text,
+                snippet=search_mod.snippet(hit.best_chunk, query),
+                best_source_text=(
+                    search_mod.snippet(hit.best_source_text, query) if hit.best_source_text else None
+                ),
                 best_ref=hit.best_ref,
+                best_position=hit.best_position,
                 chunk_count=hit.chunk_count,
                 word_count=hit.word_count,
                 media=hit.media.split(",") if hit.media else [],
@@ -205,6 +236,42 @@ def search_bookmarks(
             )
             for hit in hits
         ],
+    )
+
+
+@server.tool()
+def list_bookmarks(
+    limit: Annotated[int, Field(ge=1, le=50, description="Maximum number of bookmarks to return.")] = 20,
+    offset: Offset = 0,
+    author: Annotated[str | None, Field(description="X handle, with or without @.")] = None,
+    source: Annotated[Source | None, Field(description=f"Only bookmarks with this content. {SOURCES}")] = None,
+    after: Annotated[date | None, Field(description="Posts made on or after this date.")] = None,
+    before: Annotated[date | None, Field(description="Posts made before this date.")] = None,
+    saved_after: SavedAfter = None,
+) -> BookmarkList:
+    """Browse bookmarks without a query, in the order they were saved, newest first."""
+    conn = _open_index()
+    try:
+        rows = search_mod.browse(
+            conn, limit=limit, offset=offset, author=author, source=source,
+            after=after, before=before, saved_after=saved_after,
+        )
+    finally:
+        conn.close()
+    return BookmarkList(
+        bookmarks=[
+            BookmarkSummary(
+                tweet_id=row["tweet_id"],
+                url=row["url"],
+                author=f"@{row['screen_name']}" if row["screen_name"] else "@unknown",
+                created_at=row["created_at"],
+                saved_by=row["captured_at"],
+                text=search_mod.snippet(row["text"], "", LIST_TEXT_CHARS),
+                chunk_count=row["chunk_count"],
+            )
+            for row in rows
+        ],
+        next_offset=offset + limit if len(rows) == limit else None,
     )
 
 
@@ -339,11 +406,16 @@ def read_document(
         Field(description="Return the five best passages inside these documents for this query."),
     ] = None,
     offset: Offset = 0,
+    position: Annotated[
+        int | None,
+        Field(ge=0, description="A best_position or passage position. Returns that passage and the ones on each side. Needs a single page or video URL."),
+    ] = None,
 ) -> DocumentRead:
     """Read the pages, X Articles, and video transcripts behind a bookmark.
 
-    With query: the best passages inside them. Without: 12,000-character pages;
-    pass next_offset back while has_more is true.
+    With query: the best passages inside them. With position: that passage and
+    its neighbours. Otherwise: 12,000-character pages; pass next_offset back
+    while has_more is true.
     """
     conn = index_mod.connect()
     try:
@@ -351,9 +423,32 @@ def read_document(
         documents = _document_info(rows)
         urls = {row["url"] for row in rows}
 
+        if position is not None:
+            if len(rows) > 1:
+                raise ValueError("position needs one document. Pass its URL, such as best_ref.")
+            # A shared page is chunked once per bookmark, so keep one copy of each.
+            around = conn.execute(
+                """
+                SELECT source, ref, position, text, source_text FROM chunks
+                WHERE id IN (
+                    SELECT MIN(id) FROM chunks
+                    WHERE ref = ? AND position BETWEEN ? AND ? GROUP BY position
+                )
+                ORDER BY position
+                """,
+                (rows[0]["url"], max(0, position - 1), position + 1),
+            ).fetchall()
+            if not any(row["position"] == position for row in around):
+                raise ValueError(f"{rows[0]['url']} has no passage at position {position}.")
+            return DocumentRead(
+                mode="around",
+                documents=documents,
+                passages=[DocumentPassage(**dict(row)) for row in around],
+            )
+
         if query and query.strip():
             if not conn.execute("SELECT COUNT(*) FROM chunk_vec").fetchone()[0]:
-                raise ValueError("The bookmark index is empty. Run `uv run xbm index` first.")
+                raise ValueError("The bookmark index is empty. Run `xbm index` first.")
             placeholders = ",".join("?" for _ in urls)
             chunk_ids = {
                 row["id"]
@@ -367,7 +462,7 @@ def read_document(
                 )
             }
             if not chunk_ids:
-                raise ValueError("The selected document is not indexed. Run `uv run xbm index`.")
+                raise ValueError("The selected document is not indexed. Run `xbm index`.")
             hits = search_mod.search_chunks(conn, query.strip(), chunk_ids, limit=PASSAGE_LIMIT)
             return DocumentRead(
                 mode="search",
@@ -378,7 +473,7 @@ def read_document(
                         source=hit.source,
                         ref=hit.ref or "",
                         position=hit.position,
-                        score=hit.score,
+                        matched=hit.matched,
                         text=hit.text,
                         source_text=hit.source_text,
                     )

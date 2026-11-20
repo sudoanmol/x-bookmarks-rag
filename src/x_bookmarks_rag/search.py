@@ -21,6 +21,8 @@ from . import embed
 # ranker's top hit so one list cannot dominate the other.
 RRF_K = 60
 CANDIDATES = 80
+SNIPPET_CHARS = 800
+STEM_CHARS = 5
 
 TOKEN = re.compile(r"[\w']+", re.UNICODE)
 
@@ -42,6 +44,9 @@ class Hit:
     best_ref: str | None
     lang: str | None
     media: str | None
+    best_position: int
+    # keyword, meaning, or both: which ranker found the passage.
+    matched: str
     # How much of this bookmark the returned passage represents. A caller that
     # cannot see this has no way to tell an answer from a fragment.
     chunk_count: int
@@ -56,7 +61,44 @@ class ChunkHit:
     position: int
     text: str
     source_text: str | None
-    score: float
+    matched: str
+
+
+def snippet(text: str, query: str, width: int = SNIPPET_CHARS) -> str:
+    """The stretch of `text` holding the most distinct query words.
+
+    Words match by their first letters, so "caching" still finds "cache", which
+    is what the stemmed keyword index matched. With no match, the start of the
+    text stands in: the passage matched on meaning alone.
+    """
+    if len(text) <= width:
+        return text
+    stems = {t.lower()[:STEM_CHARS] for t in TOKEN.findall(query) if len(t) > 2}
+    found = []
+    if stems:
+        pattern = "|".join(re.escape(stem) for stem in sorted(stems))
+        found = [(m.start(), m.group().lower()) for m in re.finditer(pattern, text, re.I)]
+
+    start, best = 0, 0
+    for at, _ in found:
+        covered = len({word for other, word in found if at <= other < at + width})
+        if covered > best:
+            start, best = at, covered
+
+    # Lead in a little, then cut back to a word boundary on both sides.
+    start = max(0, start - width // 8)
+    if start:
+        start = text.find(" ", start) + 1 or start
+    end = start + width
+    if end < len(text):
+        end = text.rfind(" ", start, end) if " " in text[start:end] else end
+    return f"{'…' if start else ''}{text[start:end].strip()}{'…' if end < len(text) else ''}"
+
+
+def _matched(chunk_id: int, dense: dict[int, int], lexical: dict[int, int]) -> str:
+    if chunk_id in dense and chunk_id in lexical:
+        return "both"
+    return "keyword" if chunk_id in lexical else "meaning"
 
 
 def fts_query(text: str) -> str:
@@ -133,20 +175,16 @@ def _fuse(dense: dict[int, int], lexical: dict[int, int]) -> dict[int, float]:
     return fused
 
 
-def allowed_chunks(
-    conn: sqlite3.Connection,
-    *,
-    author: str | None = None,
-    source: str | None = None,
-    after: date | None = None,
-    before: date | None = None,
-) -> set[int] | None:
-    """The chunks a filtered search may rank, or None when nothing filters.
-
-    Filters apply before ranking, not after: a filter applied to the top
-    candidates sees only what happened to rank there, and returns too little.
-    """
-    clauses, params = [], []
+def _filters(
+    author: str | None,
+    source: str | None,
+    after: date | None,
+    before: date | None,
+    saved_after: date | None,
+) -> tuple[list[str], list[object]]:
+    """SQL over chunks c, bookmarks b, and authors a."""
+    clauses: list[str] = []
+    params: list[object] = []
     if author:
         clauses.append("LOWER(a.screen_name) = ?")
         params.append(author.lstrip("@").lower())
@@ -159,6 +197,27 @@ def allowed_chunks(
     if before:
         clauses.append("b.created_at < ?")
         params.append(before.isoformat())
+    if saved_after:
+        clauses.append("b.captured_at >= ?")
+        params.append(saved_after.isoformat())
+    return clauses, params
+
+
+def allowed_chunks(
+    conn: sqlite3.Connection,
+    *,
+    author: str | None = None,
+    source: str | None = None,
+    after: date | None = None,
+    before: date | None = None,
+    saved_after: date | None = None,
+) -> set[int] | None:
+    """The chunks a filtered search may rank, or None when nothing filters.
+
+    Filters apply before ranking, not after: a filter applied to the top
+    candidates sees only what happened to rank there, and returns too little.
+    """
+    clauses, params = _filters(author, source, after, before, saved_after)
     if not clauses:
         return None
     rows = conn.execute(
@@ -182,9 +241,12 @@ def search(
     source: str | None = None,
     after: date | None = None,
     before: date | None = None,
+    saved_after: date | None = None,
 ) -> list[Hit]:
     """`after` is inclusive and `before` exclusive, both on the post date."""
-    allowed = allowed_chunks(conn, author=author, source=source, after=after, before=before)
+    allowed = allowed_chunks(
+        conn, author=author, source=source, after=after, before=before, saved_after=saved_after
+    )
     dense = _vector_ranks(conn, query, CANDIDATES, allowed)
     lexical = _lexical_ranks(conn, query, CANDIDATES, allowed)
 
@@ -195,7 +257,7 @@ def search(
     placeholders = ",".join("?" * len(fused))
     rows = conn.execute(
         f"""
-        SELECT c.id, c.tweet_id, c.source, c.text AS chunk_text, c.source_text, c.ref,
+        SELECT c.id, c.tweet_id, c.source, c.position, c.text AS chunk_text, c.source_text, c.ref,
                b.url, b.text, b.created_at, b.lang,
                a.screen_name,
                (SELECT COUNT(*) FROM chunks WHERE tweet_id = b.tweet_id) AS chunk_count,
@@ -233,11 +295,43 @@ def search(
             best_ref=row["ref"],
             lang=row["lang"],
             media=row["media"],
+            best_position=row["position"],
+            matched=_matched(row["id"], dense, lexical),
             chunk_count=row["chunk_count"],
             word_count=row["doc_words"] or len((row["text"] or "").split()),
         )
         for score, row in ordered
     ]
+
+
+def browse(
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 20,
+    offset: int = 0,
+    author: str | None = None,
+    source: str | None = None,
+    after: date | None = None,
+    before: date | None = None,
+    saved_after: date | None = None,
+) -> list[sqlite3.Row]:
+    """Indexed bookmarks in the order they were saved, newest first."""
+    clauses, params = _filters(author, source, after, before, saved_after)
+    where = " AND ".join(["b.removed_at IS NULL", *clauses])
+    return conn.execute(
+        f"""
+        SELECT DISTINCT b.tweet_id, b.url, b.text, b.created_at, b.captured_at, b.sort_index,
+               a.screen_name,
+               (SELECT COUNT(*) FROM chunks WHERE tweet_id = b.tweet_id) AS chunk_count
+        FROM chunks c
+        JOIN bookmarks b USING(tweet_id)
+        LEFT JOIN authors a ON a.author_id = b.author_id
+        WHERE {where}
+        ORDER BY b.sort_index DESC
+        LIMIT ? OFFSET ?
+        """,
+        [*params, limit, offset],
+    ).fetchall()
 
 
 def search_chunks(
@@ -269,7 +363,7 @@ def search_chunks(
             position=by_id[chunk_id]["position"],
             text=by_id[chunk_id]["text"],
             source_text=by_id[chunk_id]["source_text"],
-            score=fused[chunk_id],
+            matched=_matched(chunk_id, dense, lexical),
         )
         for chunk_id in selected
     ]

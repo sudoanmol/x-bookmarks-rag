@@ -153,3 +153,10 @@ def test_a_later_capture_with_no_media_or_links_clears_them(workspace):
 
     assert conn.execute("SELECT COUNT(*) FROM media WHERE tweet_id = '1001'").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM links WHERE tweet_id = '1001'").fetchone()[0] == 0
+
+
+def test_a_rebuild_keeps_the_capture_date(tmp_path):
+    from x_bookmarks_rag.normalize import _capture_time
+
+    assert _capture_time(tmp_path / "20260825T194517Z" / "page-0001.json").startswith("2026-08-25T19:45:17")
+    assert _capture_time(tmp_path / "run1" / "page-0001.json") is None

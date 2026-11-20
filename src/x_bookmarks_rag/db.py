@@ -215,7 +215,7 @@ def upsert_author(conn: sqlite3.Connection, author: dict) -> None:
     )
 
 
-def upsert_bookmark(conn: sqlite3.Connection, bm: dict) -> None:
+def upsert_bookmark(conn: sqlite3.Connection, bm: dict, seen_at: str | None = None) -> None:
     """Insert or refresh a bookmark. captured_at is preserved on update."""
     conn.execute(
         """
@@ -252,7 +252,7 @@ def upsert_bookmark(conn: sqlite3.Connection, bm: dict) -> None:
             last_seen_at    = excluded.last_seen_at,
             removed_at      = NULL
         """,
-        {**bm, "now": now_iso()},
+        {**bm, "now": seen_at or now_iso()},
     )
 
 

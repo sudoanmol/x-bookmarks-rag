@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import date
 
 import anyio
 import pytest
@@ -20,6 +21,18 @@ from . import fixtures
 def fake_vector(text: str) -> list[float]:
     digest = hashlib.sha256(text.encode()).digest()
     return [((digest[i % len(digest)] + i) % 255) / 255.0 for i in range(embed.DIMENSIONS)]
+
+
+def _sort_index(tweet_id: str) -> str:
+    from x_bookmarks_rag import db
+
+    conn = db.connect()
+    try:
+        return conn.execute(
+            "SELECT sort_index FROM bookmarks WHERE tweet_id = ?", (tweet_id,)
+        ).fetchone()[0]
+    finally:
+        conn.close()
 
 
 @pytest.fixture
@@ -59,12 +72,13 @@ def mcp_index(tmp_path, monkeypatch):
     return config.DB_PATH
 
 
-def test_server_lists_the_three_tools():
+def test_server_lists_the_tools():
     async def list_names():
         return {tool.name for tool in await mcp_server.server.list_tools()}
 
     assert anyio.run(list_names) == {
         "search_bookmarks",
+        "list_bookmarks",
         "get_bookmark",
         "read_document",
     }
@@ -148,7 +162,7 @@ def test_a_short_transcript_is_indexed_searchable_and_readable(mcp_index):
 
     hits = mcp_server.search_bookmarks("quantized kernels", source="video").hits
     assert [h.tweet_id for h in hits] == ["1002"]
-    assert "[0:00] Quantized kernels ship today." in hits[0].best_chunk
+    assert "[0:00] Quantized kernels ship today." in hits[0].snippet
 
     page = mcp_server.read_document("1002")
     assert page.documents[0].url == "https://x.com/bob/status/1002/video/1"
@@ -173,7 +187,7 @@ def test_search_reports_last_sync_and_translated_originals(mcp_index):
     result = mcp_server.search_bookmarks("demo clip english", source="post")
     assert result.last_sync == "2026-10-03T00:00:00+00:00"
     hit = next(h for h in result.hits if h.tweet_id == "1002")
-    assert hit.best_chunk == "@bob: Demo clip in English"
+    assert hit.snippet == "@bob: Demo clip in English"
     assert hit.best_source_text == original
 
 
@@ -202,3 +216,43 @@ def test_a_page_shared_by_two_bookmarks_belongs_to_both(mcp_index):
     # The page is chunked once per bookmark, but read once.
     passages = mcp_server.read_document("https://example.com/post", query="needle cache").passages
     assert len({p.position for p in passages}) == len(passages)
+
+
+def test_search_trims_the_passage_around_the_match(mcp_index):
+    hit = next(h for h in mcp_server.search_bookmarks("needle cache", limit=4).hits if h.tweet_id == "1001")
+
+    assert len(hit.snippet) <= search_mod.SNIPPET_CHARS + 2
+    assert "Needle" in hit.snippet
+    assert hit.matched in ("keyword", "both")
+
+
+def test_snippet_finds_the_densest_stretch_and_stems():
+    text = "cache " + "filler " * 400 + "caching and eviction together " + "filler " * 400
+
+    assert "eviction" in search_mod.snippet(text, "caching eviction", 200)
+    assert search_mod.snippet("short", "anything") == "short"
+    assert search_mod.snippet(text, "unrelated", 100).startswith("cache")
+
+
+def test_a_passage_leads_to_its_neighbours(mcp_index):
+    hit = next(h for h in mcp_server.search_bookmarks("needle cache", limit=4).hits if h.tweet_id == "1001")
+
+    result = mcp_server.read_document(hit.best_ref, position=1)
+
+    assert result.mode == "around"
+    assert [p.position for p in result.passages] == [0, 1, 2]
+    with pytest.raises(ValueError, match="no passage"):
+        mcp_server.read_document(hit.best_ref, position=9_999)
+
+
+def test_list_bookmarks_is_newest_saved_first_and_filters(mcp_index):
+    everything = mcp_server.list_bookmarks().bookmarks
+    assert len(everything) > 1
+    assert [b.tweet_id for b in everything] == [
+        row.tweet_id
+        for row in sorted(everything, key=lambda b: _sort_index(b.tweet_id), reverse=True)
+    ]
+
+    assert {b.author for b in mcp_server.list_bookmarks(author="alice").bookmarks} == {"@alice"}
+    assert mcp_server.list_bookmarks(saved_after=date(2999, 1, 1)).bookmarks == []
+    assert mcp_server.list_bookmarks(limit=1).next_offset == 1

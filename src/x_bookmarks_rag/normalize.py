@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -27,6 +28,15 @@ class NormalizeResult:
 def all_raw_pages() -> list[Path]:
     """Every captured page, oldest run first."""
     return sorted(config.RAW_DIR.glob("*/page-*.json"))
+
+
+def _capture_time(path: Path) -> str | None:
+    """A run directory is named for its capture, so a rebuild keeps the real date."""
+    try:
+        when = datetime.strptime(path.parent.name, "%Y%m%dT%H%M%SZ")
+    except ValueError:
+        return None
+    return when.replace(tzinfo=timezone.utc).isoformat()
 
 
 def normalize(paths: Iterable[Path] | None = None) -> NormalizeResult:
@@ -50,7 +60,7 @@ def normalize(paths: Iterable[Path] | None = None) -> NormalizeResult:
 
                 tweet_id = record["bookmark"]["tweet_id"]
                 db.upsert_author(conn, record["author"])
-                db.upsert_bookmark(conn, record["bookmark"])
+                db.upsert_bookmark(conn, record["bookmark"], seen_at=_capture_time(path))
                 db.replace_media(conn, tweet_id, record["media"])
                 db.replace_links(conn, tweet_id, record["links"])
 
