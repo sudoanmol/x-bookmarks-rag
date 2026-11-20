@@ -8,7 +8,7 @@ No X API. Everything runs on this machine, except two remote services:
 Groq on its free tier for translation, and Modal (owner's free credits) for GPU
 captions and transcripts.
 
-The pipeline and MCP server are done. Only the web UI remains (§9).
+The pipeline and MCP server are done.
 
 **This file is the handoff.** Read all of it before you change anything. Many
 rules below cost hours to learn. The reasons are given so you can tell when a
@@ -415,15 +415,12 @@ a way to know that deeper exists.
      document** and returns the best passages.
    - With `position` and one URL, it returns that passage and its neighbours.
    - Otherwise, it pages through with `offset` and returns `has_more`.
-```
 
 ---
 
 ## 9. Backlog
 
-**Web UI.** Build it over the same `search.search()` function.
-
-`IMPROVEMENTS.md` lists the rest, including thread capture, which needs the
+`IMPROVEMENTS.md` lists open ideas, including thread capture, which needs the
 owner's decision.
 
 ---
