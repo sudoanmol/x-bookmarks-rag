@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import plistlib
+import shlex
+import shutil
 import time
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +16,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from . import capture as capture_mod
+from . import evaluate as evaluate_mod
 from . import extract as extract_mod
 from . import config, db, inspect as inspect_mod, normalize as normalize_mod, session
 from . import index as index_mod
@@ -473,15 +477,55 @@ def search(
             tags.append(hit.lang)
         console.print(
             f"[bold cyan]{rank:2}.[/bold cyan] [bold]{hit.author}[/bold] "
-            f"[dim]{when} · {' · '.join(tags)} · {hit.score:.4f}[/dim]"
+            f"[dim]{when} · {' · '.join(tags)} · {hit.matched}[/dim]"
         )
         # Show the passage that actually matched. Printing the post instead
         # hides why a hit ranked, which is the whole question being asked.
-        passage = " ".join(hit.best_chunk.split())
-        console.print(f"    {passage[:280]}{'...' if len(passage) > 280 else ''}")
+        passage = " ".join(search_mod.snippet(hit.best_chunk, text, 280).split())
+        console.print(f"    {escape(passage)}")
         if hit.best_ref:
             console.print(f"    [dim]from {hit.best_ref}[/dim]")
         console.print(f"    [blue]{hit.url}[/blue]\n")
+
+
+def launchd_plist(xbm: str, log: Path, hour: int) -> bytes:
+    """A launchd job that syncs daily and raises a notification when sync fails."""
+    alert = 'display notification "Check the log. Run xbm login if the session expired." with title "xbm sync failed"'
+    command = f"{shlex.quote(xbm)} sync >> {shlex.quote(str(log))} 2>&1 || osascript -e {shlex.quote(alert)}"
+    return plistlib.dumps(
+        {
+            "Label": "com.x-bookmarks.sync",
+            "ProgramArguments": ["/bin/sh", "-c", command],
+            "StartCalendarInterval": {"Hour": hour, "Minute": 0},
+        }
+    )
+
+
+@app.command(rich_help_panel="Setup")
+def schedule(hour: int = typer.Option(3, "--hour", min=0, max=23, help="Hour of the day to sync.")) -> None:
+    """Print a launchd job for a daily sync. See the README to enable it."""
+    xbm = shutil.which("xbm")
+    if not xbm:
+        console.print("[red]xbm is not on PATH. Install it as a uv tool first.[/red]")
+        raise typer.Exit(1)
+    typer.echo(launchd_plist(xbm, config.DATA_DIR / "sync.log", hour).decode(), nl=False)
+
+
+@app.command(name="eval", rich_help_panel="Pipeline stages")
+def eval_() -> None:
+    """Score search against the labelled queries in data/eval.tsv."""
+    path = config.DATA_DIR / "eval.tsv"
+    if not path.exists():
+        console.print(f"[red]No test set at {path}.[/red]")
+        raise typer.Exit(1)
+    conn = index_mod.connect()
+    results = evaluate_mod.run(conn, evaluate_mod.load(path))
+    conn.close()
+    for label, row in results.items():
+        console.print(
+            f"{label:8} n={row['n']:3}  R@1 {row['r@1']:.3f}  R@5 {row['r@5']:.3f}  MRR {row['mrr']:.3f}",
+            markup=False,
+        )
 
 
 if __name__ == "__main__":

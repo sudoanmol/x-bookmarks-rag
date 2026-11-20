@@ -79,3 +79,16 @@ def test_sync_waits_for_a_batch_of_photos(monkeypatch, tmp_path):
     assert ran == []
     cli._caption()
     assert ran == [1]
+
+
+def test_the_schedule_is_a_daily_job_that_alerts_on_failure(tmp_path):
+    import plistlib
+
+    from x_bookmarks_rag import cli
+
+    job = plistlib.loads(cli.launchd_plist("/bin/xbm", tmp_path / "sync log", 3))
+
+    assert job["StartCalendarInterval"] == {"Hour": 3, "Minute": 0}
+    command = job["ProgramArguments"][2]
+    assert command.startswith("/bin/xbm sync >> ")
+    assert "|| osascript" in command
