@@ -1,0 +1,139 @@
+"""Run one sync at a time, and report how the last one went.
+
+`xbm sync` holds an exclusive lock for its whole run, so launchd, the CLI, and
+the MCP server can never run two at once. The OS releases the lock when the
+process exits, even on a crash, so it never goes stale.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import sqlite3
+import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from . import config, db
+
+# A full walk is the only way to notice un-bookmarked posts.
+FULL_EVERY = timedelta(days=7)
+LOG_TAIL = 40
+
+
+class AlreadyRunning(RuntimeError):
+    pass
+
+
+@contextmanager
+def lock() -> Iterator[None]:
+    config.SYNC_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with open(config.SYNC_LOCK, "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise AlreadyRunning("A sync is already running.") from None
+        yield
+
+
+def running() -> bool:
+    try:
+        with lock():
+            return False
+    except AlreadyRunning:
+        return True
+
+
+def start() -> bool:
+    """Start `xbm sync` detached, so it outlives the caller. False if one is running."""
+    if running():
+        return False
+    xbm = Path(sys.executable).with_name("xbm")
+    with open(config.SYNC_LOG, "a") as log:
+        subprocess.Popen(
+            [str(xbm), "sync"],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    return True
+
+
+def record(**state: str) -> None:
+    conn = db.connect()
+    for key, value in state.items():
+        db.set_state(conn, key, value)
+    conn.commit()
+    conn.close()
+
+
+def full_due(conn: sqlite3.Connection) -> bool:
+    last = db.get_state(conn, "last_full_at")
+    return not last or datetime.now(timezone.utc) - datetime.fromisoformat(last) >= FULL_EVERY
+
+
+def outcome(conn: sqlite3.Connection, is_running: bool) -> str:
+    """running, ok, failed, interrupted (killed mid-run), or never."""
+    started = db.get_state(conn, "sync_started_at")
+    finished = db.get_state(conn, "sync_finished_at")
+    if is_running:
+        return "running"
+    if not started:
+        return "never"
+    if not finished or finished < started:
+        return "interrupted"
+    return "failed" if db.get_state(conn, "sync_failed") else "ok"
+
+
+def log_tail(lines: int = LOG_TAIL) -> list[str]:
+    if not config.SYNC_LOG.exists():
+        return []
+    return config.SYNC_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]
+
+
+def services() -> dict[str, str]:
+    """Each outside thing a stage needs: "ready", or what is wrong."""
+    import httpx
+
+    from . import session
+
+    out = {
+        "x_session": "ready" if session.session_exists() else "missing: the owner must run `xbm login`",
+        "groq_key": "ready" if config.GROQ_API_KEY else "missing: set GROQ_API_KEY in .env (translate)",
+    }
+    try:
+        tags = httpx.get("http://127.0.0.1:11434/api/tags", timeout=2).json()["models"]
+        pulled = any(m["name"].startswith("embeddinggemma") for m in tags)
+        out["ollama"] = "ready" if pulled else "missing: `ollama pull embeddinggemma`"
+    except Exception:
+        out["ollama"] = "not running (index, search)"
+    modal = (Path.home() / ".modal.toml").exists() or bool(os.environ.get("MODAL_TOKEN_ID"))
+    out["modal"] = "ready" if modal else "missing: run `modal setup` (caption, transcribe)"
+    return out
+
+
+def coverage(conn: sqlite3.Connection) -> dict[str, int]:
+    """What is captured, enriched, and indexed. `conn` must be index.connect()."""
+    def count(sql: str) -> int:
+        return conn.execute(sql).fetchone()[0]
+
+    from .extract import READABLE_SQL
+
+    live = "JOIN bookmarks b USING(tweet_id) WHERE b.removed_at IS NULL"
+    return {
+        "bookmarks": count("SELECT COUNT(*) FROM bookmarks WHERE removed_at IS NULL"),
+        "pages": count(f"SELECT COUNT(*) FROM documents d WHERE kind != 'video' AND {READABLE_SQL}"),
+        "failed_pages": count("SELECT COUNT(*) FROM documents WHERE kind != 'video' AND error IS NOT NULL"),
+        "photos": count(f"SELECT COUNT(*) FROM media m {live} AND m.kind = 'photo'"),
+        "captioned": count("SELECT COUNT(*) FROM captions WHERE error IS NULL AND text != ''"),
+        "videos": count(f"SELECT COUNT(*) FROM media m {live} AND m.kind = 'video'"),
+        "transcribed": count("SELECT COUNT(*) FROM documents WHERE kind = 'video' AND error IS NULL"),
+        "with_speech": count("SELECT COUNT(*) FROM documents WHERE kind = 'video' AND word_count > 0"),
+        "translated": count("SELECT COUNT(*) FROM translations WHERE text IS NOT NULL"),
+        "chunks": count("SELECT COUNT(*) FROM chunks"),
+        "embedded": count("SELECT COUNT(*) FROM chunk_vec"),
+    }

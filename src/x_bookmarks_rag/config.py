@@ -30,6 +30,8 @@ DATA_DIR = Path(os.environ.get("XBM_DATA_DIR", PROJECT_ROOT / "data"))
 RAW_DIR = DATA_DIR / "raw"
 MEDIA_DIR = DATA_DIR / "media"
 DB_PATH = DATA_DIR / "bookmarks.db"
+SYNC_LOG = DATA_DIR / "sync.log"
+SYNC_LOCK = DATA_DIR / "sync.lock"
 
 BOOKMARKS_URL = "https://x.com/i/bookmarks"
 LOGIN_URL = "https://x.com/login"

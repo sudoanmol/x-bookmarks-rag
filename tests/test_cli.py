@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 from typer.testing import CliRunner
 
-from x_bookmarks_rag import cli, config
+from x_bookmarks_rag import cli, config, db
+from x_bookmarks_rag import sync as sync_mod
 
 
 @pytest.fixture
@@ -16,7 +17,19 @@ def settings_file(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def stages(monkeypatch, settings_file):
+def data_dir(tmp_path, monkeypatch):
+    """Keep the DB, the sync lock, and the sync log out of the real data/."""
+    data = tmp_path / "data"
+    for name, path in {
+        "DATA_DIR": data, "RAW_DIR": data / "raw", "MEDIA_DIR": data / "media",
+        "DB_PATH": data / "bookmarks.db", "SYNC_LOG": data / "sync.log", "SYNC_LOCK": data / "sync.lock",
+    }.items():
+        monkeypatch.setattr(config, name, path)
+    return data
+
+
+@pytest.fixture
+def stages(monkeypatch, settings_file, data_dir):
     calls = []
 
     def stub(name):
@@ -92,3 +105,64 @@ def test_the_schedule_is_a_daily_job_that_alerts_on_failure(tmp_path):
     command = job["ProgramArguments"][2]
     assert command.startswith("/bin/xbm sync >> ")
     assert "|| osascript" in command
+
+
+def test_sync_records_how_the_run_ended(stages, monkeypatch):
+    def boom():
+        raise RuntimeError("no GPU")
+
+    monkeypatch.setattr(cli, "_transcribe", boom)
+    CliRunner().invoke(cli.app, ["sync"])
+    conn = db.connect()
+    assert sync_mod.outcome(conn, sync_mod.running()) == "failed"
+    assert db.get_state(conn, "sync_failed") == "transcribe"
+    assert db.get_state(conn, "sync_stage") == ""
+
+
+def test_a_run_that_dies_reads_as_interrupted(data_dir):
+    sync_mod.record(sync_started_at="2026-11-20T10:00:00+00:00", sync_stage="extract")
+    assert sync_mod.outcome(db.connect(), is_running=False) == "interrupted"
+
+
+def test_only_one_sync_runs_at_a_time(stages):
+    with sync_mod.lock():
+        assert sync_mod.running()
+        assert sync_mod.start() is False
+        result = CliRunner().invoke(cli.app, ["sync"])
+    assert result.exit_code == 1
+    assert "already running" in result.output
+    assert stages == []
+    assert not sync_mod.running()
+
+
+def test_sync_walks_everything_a_week_after_the_last_full_walk(stages, monkeypatch):
+    walks = []
+    monkeypatch.setattr(cli, "_capture", lambda full, max_pages, headed: walks.append(full))
+    conn = db.connect()
+
+    CliRunner().invoke(cli.app, ["sync"])  # never walked in full
+    db.set_state(conn, "last_full_at", db.now_iso())
+    conn.commit()
+    CliRunner().invoke(cli.app, ["sync"])
+    db.set_state(conn, "last_full_at", "2026-01-01T00:00:00+00:00")
+    conn.commit()
+    CliRunner().invoke(cli.app, ["sync"])
+    assert walks == [True, False, True]
+
+
+@pytest.mark.parametrize(("stop", "marked"), [("end_of_list", 1), ("max_pages", 0), ("unknown", 0)])
+def test_only_a_finished_full_walk_marks_removals(data_dir, monkeypatch, tmp_path, stop, marked):
+    from x_bookmarks_rag import capture as capture_mod, normalize as normalize_mod, session
+
+    calls = []
+    monkeypatch.setattr(session, "session_exists", lambda: True)
+    monkeypatch.setattr(
+        capture_mod, "capture",
+        lambda **kw: capture_mod.CaptureResult("r", tmp_path, pages=1, max_sort_index=9, stop_reason=stop),
+    )
+    monkeypatch.setattr(normalize_mod, "normalize", lambda paths: normalize_mod.NormalizeResult(seen_ids={"1"}))
+    monkeypatch.setattr(db, "mark_removed", lambda conn, seen: calls.append(seen) or 0)
+
+    cli._capture(full=True, max_pages=0, headed=False)
+    assert len(calls) == marked
+    assert (db.get_state(db.connect(), "last_full_at") is not None) == bool(marked)

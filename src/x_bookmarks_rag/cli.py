@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import plistlib
 import shlex
 import shutil
@@ -21,6 +20,7 @@ from . import extract as extract_mod
 from . import config, db, inspect as inspect_mod, normalize as normalize_mod, session
 from . import index as index_mod
 from . import search as search_mod
+from . import sync as sync_mod
 
 app = typer.Typer(
     add_completion=False,
@@ -87,10 +87,15 @@ def _capture(full: bool, max_pages: int, headed: bool) -> None:
     )
 
     conn = db.connect()
-    if full:
+    # Only a walk that reached the end saw every bookmark. One cut short would
+    # mark everything it never reached as removed.
+    if full and result.stop_reason == "end_of_list":
         removed = db.mark_removed(conn, loaded.seen_ids)
         if removed:
             console.print(f"[yellow]Marked {removed} bookmarks as removed.[/yellow]")
+        db.set_state(conn, "last_full_at", db.now_iso())
+    elif full:
+        console.print("[yellow]The full walk ended early, so no bookmarks were marked removed.[/yellow]")
 
     if result.clean and result.max_sort_index:
         db.set_watermark(conn, result.max_sort_index)
@@ -148,8 +153,28 @@ def sync(
 
     Runs capture, extract, caption, transcribe, translate, and index. Every
     stage handles only what is new. A failed stage does not stop the rest, so
-    new posts still reach the index; the run exits non-zero at the end.
+    new posts still reach the index; the run exits non-zero at the end. A
+    week after the last full walk, the run walks every bookmark on its own.
     """
+    try:
+        with sync_mod.lock():
+            _sync(full, max_pages, headed, no_articles, no_links, no_images, no_videos, no_quotes, no_translate)
+    except sync_mod.AlreadyRunning as exc:
+        console.print(f"[yellow]{exc} `xbm status` shows its progress.[/yellow]")
+        raise typer.Exit(1)
+
+
+def _sync(
+    full: bool, max_pages: int, headed: bool,
+    no_articles: bool, no_links: bool, no_images: bool, no_videos: bool, no_quotes: bool, no_translate: bool,
+) -> None:
+    console.rule(f"[bold]xbm sync {db.now_iso()}")
+    sync_mod.record(sync_started_at=db.now_iso(), sync_stage="starting")
+    conn = db.connect()
+    if not full and not max_pages and sync_mod.full_due(conn):
+        full = True
+        console.print("[dim]The last full walk was over a week ago, so this one walks every bookmark.[/dim]")
+    conn.close()
     exclude, translate = _resolve(
         no_articles, no_links, no_images, no_videos, no_quotes, no_translate
     )
@@ -167,6 +192,7 @@ def sync(
         if enabled and not enabled[0]:
             continue
         console.rule(f"[bold]{name}", align="left")
+        sync_mod.record(sync_stage=name)
         started = time.monotonic()
         try:
             run()
@@ -175,6 +201,7 @@ def sync(
             if not isinstance(exc, typer.Exit):
                 console.print(f"[red]{name} failed: {type(exc).__name__}: {exc}[/red]")
             failed.append(name)
+    sync_mod.record(sync_finished_at=db.now_iso(), sync_stage="", sync_failed=",".join(failed))
     if failed:
         console.print(f"[red]Failed stages: {', '.join(failed)}[/red]")
         raise typer.Exit(1)
@@ -216,31 +243,24 @@ def inspect() -> None:
 
 @app.command(rich_help_panel="Daily")
 def status() -> None:
-    """Show what is captured, enriched, and indexed, and what each stage needs."""
-    import httpx
-
-    def ok(flag: bool, yes: str = "ready", no: str = "missing") -> str:
-        return f"[green]{yes}[/green]" if flag else f"[red]{no}[/red]"
-
-    def count(sql: str) -> int:
-        return conn.execute(sql).fetchone()[0]
-
+    """Show the last sync, what is captured, enriched, and indexed, and what each stage needs."""
     conn = index_mod.connect()
-    live = "JOIN bookmarks b USING(tweet_id) WHERE b.removed_at IS NULL"
-    bookmarks = count("SELECT COUNT(*) FROM bookmarks WHERE removed_at IS NULL")
-    photos = count(f"SELECT COUNT(*) FROM media m {live} AND m.kind = 'photo'")
-    videos = count(f"SELECT COUNT(*) FROM media m {live} AND m.kind = 'video'")
-    captioned = count("SELECT COUNT(*) FROM captions WHERE error IS NULL AND text != ''")
-    transcribed = count("SELECT COUNT(*) FROM documents WHERE kind = 'video' AND error IS NULL")
-    speech = count("SELECT COUNT(*) FROM documents WHERE kind = 'video' AND word_count > 0")
-    pages = count(f"SELECT COUNT(*) FROM documents d WHERE kind != 'video' AND {extract_mod.READABLE_SQL}")
-    failed_pages = count("SELECT COUNT(*) FROM documents WHERE kind != 'video' AND error IS NOT NULL")
-    translated = count("SELECT COUNT(*) FROM translations WHERE text IS NOT NULL")
-    chunks = count("SELECT COUNT(*) FROM chunks")
-    embedded = count("SELECT COUNT(*) FROM chunk_vec")
+    c = sync_mod.coverage(conn)
+    state = sync_mod.outcome(conn, sync_mod.running())
+    stage = db.get_state(conn, "sync_stage")
+    started = db.get_state(conn, "sync_started_at")
+    finished = db.get_state(conn, "sync_finished_at")
+    failed = db.get_state(conn, "sync_failed")
     last_sync = db.get_state(conn, "last_sync_at")
     conn.close()
 
+    run = {
+        "running": f"[cyan]running[/cyan]  [dim]{stage} stage, started {started}[/dim]",
+        "ok": f"[green]ok[/green]  [dim]finished {finished}[/dim]",
+        "failed": f"[red]failed: {failed}[/red]  [dim]finished {finished}, log {config.SYNC_LOG}[/dim]",
+        "interrupted": f"[yellow]interrupted in {stage or 'an unknown'} stage[/yellow]  [dim]started {started}[/dim]",
+        "never": "[dim]never run[/dim]",
+    }[state]
     try:
         saved = config.settings()
         excluded = ", ".join(sorted(saved.exclude)) or "nothing"
@@ -248,27 +268,20 @@ def status() -> None:
             excluded += " (translation off)"
     except ValueError as exc:
         excluded = f"[red]{exc}[/red]"
-    try:
-        tags = httpx.get("http://127.0.0.1:11434/api/tags", timeout=2).json()["models"]
-        ollama = ok(any(m["name"].startswith("embeddinggemma") for m in tags), no="embeddinggemma not pulled")
-    except Exception:
-        ollama = ok(False, no="not running")
-    modal_ready = (Path.home() / ".modal.toml").exists() or bool(os.environ.get("MODAL_TOKEN_ID"))
 
     rows = [
-        ("Bookmarks", f"{bookmarks:,}  [dim]last sync {last_sync or 'never'}[/dim]"),
-        ("Pages", f"{pages:,} readable  [dim]{failed_pages:,} failed[/dim]"),
-        ("Captions", f"{captioned:,} / {photos:,} photos"),
-        ("Transcripts", f"{transcribed:,} / {videos:,} videos  [dim]{speech:,} with speech[/dim]"),
-        ("Translations", f"{translated:,} chunks"),
-        ("Index", f"{embedded:,} / {chunks:,} chunks embedded"),
+        ("Sync", run),
+        ("Bookmarks", f"{c['bookmarks']:,}  [dim]last capture {last_sync or 'never'}[/dim]"),
+        ("Pages", f"{c['pages']:,} readable  [dim]{c['failed_pages']:,} failed[/dim]"),
+        ("Captions", f"{c['captioned']:,} / {c['photos']:,} photos"),
+        ("Transcripts", f"{c['transcribed']:,} / {c['videos']:,} videos  [dim]{c['with_speech']:,} with speech[/dim]"),
+        ("Translations", f"{c['translated']:,} chunks"),
+        ("Index", f"{c['embedded']:,} / {c['chunks']:,} chunks embedded"),
         ("Excluded", f"{excluded}  [dim]{config.SETTINGS_PATH}[/dim]"),
         ("", ""),
-        ("X session", ok(session.session_exists(), "present") + f"  [dim]{config.STATE_PATH}[/dim]"),
-        ("Ollama", ollama + "  [dim]index, search[/dim]"),
-        ("Modal", ok(modal_ready, no="run `modal setup`") + "  [dim]caption, transcribe[/dim]"),
-        ("Groq key", ok(bool(config.GROQ_API_KEY)) + "  [dim]translate[/dim]"),
     ]
+    for name, value in sync_mod.services().items():
+        rows.append((name.replace("_", " ").capitalize(), "[green]ready[/green]" if value == "ready" else f"[red]{escape(value)}[/red]"))
     for label, value in rows:
         console.print(f"{label:<13}{value}" if label else "")
 
@@ -508,7 +521,7 @@ def schedule(hour: int = typer.Option(3, "--hour", min=0, max=23, help="Hour of 
     if not xbm:
         console.print("[red]xbm is not on PATH. Install it as a uv tool first.[/red]")
         raise typer.Exit(1)
-    typer.echo(launchd_plist(xbm, config.DATA_DIR / "sync.log", hour).decode(), nl=False)
+    typer.echo(launchd_plist(xbm, config.SYNC_LOG, hour).decode(), nl=False)
 
 
 @app.command(name="eval", rich_help_panel="Pipeline stages")
