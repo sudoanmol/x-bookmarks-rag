@@ -8,8 +8,12 @@ Substack, Reddit, and Wikipedia, so this module adds no per-site code.
 
 from __future__ import annotations
 
+import csv
+import html
+import io
 import re
 import sqlite3
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -39,6 +43,8 @@ PARSE_JS = """(url) => {
         content: p.content || '',
     };
 }"""
+
+SHEET = re.compile(r"https://docs\.google\.com/spreadsheets/d/[\w-]+")
 
 # X serves an article's real text inside these GraphQL operations. It is the
 # authoritative copy, and cheap to capture while the page loads anyway.
@@ -95,6 +101,32 @@ def connect() -> sqlite3.Connection:
     return db.connect()
 
 
+def sheet_html(data: str) -> str:
+    """One paragraph per spreadsheet row, without its empty cells."""
+    rows = (" | ".join(cell.strip() for cell in row if cell.strip()) for row in csv.reader(io.StringIO(data)))
+    return "".join(f"<p>{html.escape(row)}</p>" for row in rows if row)
+
+
+def extract_sheet(doc: Document) -> Document:
+    """A Sheet renders as a canvas with no text, but public ones export as CSV.
+
+    ponytail: first tab only. Sending no cookies means private sheets fail here.
+    """
+    try:
+        with urllib.request.urlopen(f"{SHEET.match(doc.url).group()}/export?format=csv", timeout=30) as reply:
+            if "text/csv" not in reply.headers.get("Content-Type", ""):
+                doc.error = "sheet is not public"
+                return doc
+            doc.body = sheet_html(reply.read().decode("utf-8", "replace"))
+    except (OSError, csv.Error) as exc:
+        doc.error = f"sheet export failed: {exc}"[:200]
+        return doc
+    doc.word_count = len(doc.body.split())
+    if doc.word_count < THIN_WORDS:
+        doc.error = f"thin extraction ({doc.word_count} words)"
+    return doc
+
+
 def extract_one(page, url: str, *, kind: str, tweet_id: str | None = None, depth: int = 0) -> Document:
     """Render a URL and pull the readable document out of it."""
     doc = Document(url=url, kind=kind, depth=depth, tweet_id=tweet_id)
@@ -102,6 +134,9 @@ def extract_one(page, url: str, *, kind: str, tweet_id: str | None = None, depth
     if looks_like_a_file(url):
         doc.error = "binary target, not a page"
         return doc
+
+    if SHEET.match(url):
+        return extract_sheet(doc)
 
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=30_000)

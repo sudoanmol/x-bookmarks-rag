@@ -93,3 +93,9 @@ def test_run_raises_when_a_worker_crashes(monkeypatch):
     job = extract.Job(url="https://example.com", kind="link", tweet_id="1")
     with pytest.raises(RuntimeError, match="no browser"):
         extract.run(None, [job])
+
+
+def test_a_sheet_becomes_one_paragraph_per_row():
+    from x_bookmarks_rag.extract import sheet_html
+
+    assert sheet_html('Name,,Site\n,,\n"A & B",,a.com\n') == "<p>Name | Site</p><p>A &amp; B | a.com</p>"
