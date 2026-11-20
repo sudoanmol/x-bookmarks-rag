@@ -1,7 +1,9 @@
-"""Caption bookmark photos with a vision model on a Modal GPU.
+"""Caption bookmark photos with a vision model.
 
-The container fetches each photo, and vLLM captions a batch at a time.
-Results come back batch by batch, so an interrupted run keeps what it got.
+By default a local model in Ollama captions one photo at a time. `--modal`
+runs a larger model under vLLM on a Modal H100 instead, which only pays off
+for a big backfill. Either way, results are saved as they arrive, so an
+interrupted run keeps what it got.
 """
 
 from __future__ import annotations
@@ -12,16 +14,17 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
+import httpx
 import modal
+import ollama
 
 from . import db
 
-MODEL = "Qwen/Qwen3.8-27B-FP8"
+LOCAL_MODEL = "gemma4:e4b"
+MODAL_MODEL = "Qwen/Qwen3.8-27B-FP8"
 MAX_TOKENS = 2048
-BATCH = 64
-# vLLM takes 5 to 8 minutes to start on the H100, the same for 1 photo as for
-# 600. `xbm sync` waits until this many photos are new; `xbm caption` does not.
-SYNC_MIN_PHOTOS = 20
+# vLLM takes 5 to 8 minutes to start on the H100, so Modal gets big batches.
+MODAL_BATCH = 64
 
 PROMPT = (
     "Transcribe every word visible in the image, preserving line breaks "
@@ -61,7 +64,7 @@ hf_cache = modal.Volume.from_name("xbm-hf-cache", create_if_missing=True)
 # startup and need the CUDA toolkit. vLLM 0.30 wheels target CUDA 13.
 image = (
     modal.Image.from_registry("nvidia/cuda:13.0.3-devel-ubuntu24.04", add_python="3.12")
-    .uv_pip_install("vllm==0.30.0", "httpx", "python-dotenv")
+    .uv_pip_install("vllm==0.30.0", "httpx", "ollama")
     .add_local_python_source("x_bookmarks_rag")
 )
 
@@ -86,9 +89,9 @@ class Model:
         try:
             # pbs ?name=large caps the long side at 2048 px, about 4k image tokens.
             self.llm = LLM(
-                MODEL,
+                MODAL_MODEL,
                 max_model_len=16_384,
-                max_num_seqs=BATCH,
+                max_num_seqs=MODAL_BATCH,
                 limit_mm_per_prompt={"image": 1},
             )
         except Exception as exc:
@@ -140,6 +143,37 @@ def modal_captioner(batches: Iterable[list[str]]) -> Iterator[list[dict]]:
 
 
 # --------------------------------------------------------------------------
+# Local model, through Ollama.
+# --------------------------------------------------------------------------
+
+
+def local_captioner(batches: Iterable[list[str]]) -> Iterator[list[dict]]:
+    with httpx.Client(timeout=30, follow_redirects=True) as client:
+        for urls in batches:
+            yield [_caption_locally(client, url) for url in urls]
+
+
+def _caption_locally(client: httpx.Client, url: str) -> dict:
+    try:
+        # pbs ?name=large caps the long side at 2048 px.
+        r = client.get(url, params={"name": "large"})
+        r.raise_for_status()
+    except Exception as exc:
+        return {"error": f"fetch: {exc}"[:500]}
+    try:
+        reply = ollama.generate(
+            model=LOCAL_MODEL,
+            prompt=PROMPT,
+            images=[r.content],
+            think=False,
+            options={"temperature": 0, "num_ctx": 8192, "num_predict": MAX_TOKENS},
+        )
+    except Exception as exc:
+        return {"error": f"ollama: {exc}"[:500]}
+    return {"text": reply.response}
+
+
+# --------------------------------------------------------------------------
 # Local side.
 # --------------------------------------------------------------------------
 
@@ -158,8 +192,8 @@ def parse_caption(raw: str) -> str:
 def pending(conn: sqlite3.Connection, *, retry_failed: bool = False) -> list[Job]:
     """Photos never captioned, plus failed ones when asked.
 
-    A failure is not retried on its own: each run starts a GPU, and the usual
-    failure is a photo deleted at X, which fails again.
+    A failure is not retried on its own: the usual failure is a photo deleted
+    at X, which fails again.
     """
     failed = {r["media_key"]: bool(r["error"]) for r in conn.execute("SELECT media_key, error FROM captions")}
 
@@ -197,30 +231,33 @@ def save(conn: sqlite3.Connection, cap: Caption) -> None:
     conn.commit()
 
 
-def to_caption(job: Job, result: dict) -> Caption:
+def to_caption(job: Job, result: dict, model: str) -> Caption:
     if result.get("error"):
         return Caption(media_key=job.media_key, error=result["error"])
     text = parse_caption(result.get("text", ""))
     if not text:
-        return Caption(media_key=job.media_key, model=MODEL, error="empty caption")
-    return Caption(media_key=job.media_key, text=text, model=MODEL)
+        return Caption(media_key=job.media_key, model=model, error="empty caption")
+    return Caption(media_key=job.media_key, text=text, model=model)
 
 
 def run(
     conn: sqlite3.Connection,
     jobs: list[Job],
     *,
-    captioner: Captioner = modal_captioner,
+    use_modal: bool = False,
+    captioner: Captioner | None = None,
     on_progress=None,
 ) -> dict[str, int]:
-    batches = [jobs[i : i + BATCH] for i in range(0, len(jobs), BATCH)]
+    model, batch = (MODAL_MODEL, MODAL_BATCH) if use_modal else (LOCAL_MODEL, 1)
+    captioner = captioner or (modal_captioner if use_modal else local_captioner)
+    batches = [jobs[i : i + batch] for i in range(0, len(jobs), batch)]
     tally = {"ok": 0, "failed": 0}
     done = 0
     # The captioner goes first in zip so it runs to its end. Leaving the
     # Modal generator unfinished closes it inside app.run(), which raises.
     for results, batch in zip(captioner([j.url for j in b] for b in batches), batches):
         for job, result in zip(batch, results):
-            cap = to_caption(job, result)
+            cap = to_caption(job, result, model)
             save(conn, cap)
             tally["failed" if cap.error else "ok"] += 1
             done += 1

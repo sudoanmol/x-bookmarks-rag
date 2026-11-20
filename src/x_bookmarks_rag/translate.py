@@ -1,4 +1,4 @@
-"""Translate foreign chunks into English with Groq.
+"""Translate foreign chunks into English with a local model in Ollama.
 
 Translations are cached by the hash of the original chunk text. `index.build`
 then stores the English in chunks.text and the original in chunks.source_text,
@@ -9,18 +9,16 @@ from __future__ import annotations
 
 import re
 import sqlite3
-import time
 from collections.abc import Callable
 
-import httpx
+import ollama
 
-from . import config, db
+from . import db
 from .chunk import Chunk
 
-MODEL = "openai/gpt-oss-120b"
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-# The free tier allows 8,000 tokens per minute, prompt and reply together.
-# Dense CJK runs about one token per character, so long text goes in pieces.
+MODEL = "gemma4:e4b"
+# Long text goes in paragraph-aligned pieces: a small model keeps to the
+# instructions, and drops less, on short input.
 PIECE_CHARS = 1_500
 ENGLISH = "ENGLISH"
 
@@ -68,29 +66,17 @@ def pieces(text: str) -> list[str]:
     return out
 
 
-def groq_translator(client: httpx.Client, sleep=time.sleep) -> Translator:
+def ollama_translator(chat=ollama.chat) -> Translator:
     """One call per piece. Returns None when every piece is already English."""
 
     def ask(text: str) -> str:
-        while True:
-            r = client.post(
-                GROQ_URL,
-                json={
-                    "model": MODEL,
-                    "temperature": 0,
-                    "reasoning_effort": "low",
-                    "max_completion_tokens": 3_000,
-                    "messages": [
-                        {"role": "system", "content": SYSTEM},
-                        {"role": "user", "content": text},
-                    ],
-                },
-            )
-            if r.status_code == 429:
-                sleep(float(r.headers.get("retry-after") or 15))
-                continue
-            r.raise_for_status()
-            return (r.json()["choices"][0]["message"].get("content") or "").strip()
+        reply = chat(
+            model=MODEL,
+            messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
+            think=False,
+            options={"temperature": 0, "num_ctx": 8192},
+        )
+        return (reply.message.content or "").strip()
 
     def translate(text: str) -> str | None:
         parts = [(p, ask(p)) for p in pieces(text)]
@@ -143,31 +129,18 @@ def run(
     translator: Translator | None = None,
     on_progress=None,
 ) -> dict[str, int]:
-    own = translator is None
-    client = None
-    if own:
-        if not config.GROQ_API_KEY:
-            raise RuntimeError("GROQ_API_KEY is missing from .env")
-        client = httpx.Client(
-            headers={"Authorization": f"Bearer {config.GROQ_API_KEY}"}, timeout=120
-        )
-        translator = groq_translator(client)
-
+    translator = translator or ollama_translator()
     tally = {"translated": 0, "english": 0, "failed": 0}
-    try:
-        for done, (key, piece) in enumerate(candidates, 1):
-            try:
-                english = translator(piece.text)
-            except Exception as exc:
-                tally["failed"] += 1
-                if on_progress:
-                    on_progress(done, len(candidates), piece, f"{type(exc).__name__}: {exc}"[:200])
-                continue
-            save(conn, key, piece.text, english)
-            tally["english" if english is None else "translated"] += 1
+    for done, (key, piece) in enumerate(candidates, 1):
+        try:
+            english = translator(piece.text)
+        except Exception as exc:
+            tally["failed"] += 1
             if on_progress:
-                on_progress(done, len(candidates), piece, None)
-    finally:
-        if client:
-            client.close()
+                on_progress(done, len(candidates), piece, f"{type(exc).__name__}: {exc}"[:200])
+            continue
+        save(conn, key, piece.text, english)
+        tally["english" if english is None else "translated"] += 1
+        if on_progress:
+            on_progress(done, len(candidates), piece, None)
     return tally

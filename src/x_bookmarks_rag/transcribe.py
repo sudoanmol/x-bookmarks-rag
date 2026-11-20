@@ -1,4 +1,8 @@
-"""Transcribe bookmark videos with Whisper on Modal GPUs.
+"""Transcribe bookmark videos with Whisper.
+
+By default Whisper runs on this Mac through MLX, about 13 times faster than
+real time on an M3 Pro. `--modal` fans out to Modal L4 GPUs instead, which
+only pays off for a big backfill.
 
 A transcript is stored as a `documents` row with kind 'video', so chunking,
 search, and read_document treat it like any other extracted page.
@@ -8,14 +12,18 @@ from __future__ import annotations
 
 import html
 import sqlite3
+import subprocess
+import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
+import httpx
 import modal
 
 from .extract import Document, save
 
-MODEL = "large-v3-turbo"
+MODAL_MODEL = "large-v3-turbo"
+LOCAL_MODEL = "mlx-community/whisper-large-v3-turbo"
 # Start a new paragraph once the current one spans this many seconds.
 PARAGRAPH_S = 60.0
 
@@ -43,7 +51,7 @@ hf_cache = modal.Volume.from_name("xbm-hf-cache", create_if_missing=True)
 # passes av.open(metadata_errors=...), which PyAV 19 removed.
 image = (
     modal.Image.from_registry("nvidia/cuda:12.9.1-cudnn-runtime-ubuntu24.04", add_python="3.12")
-    .uv_pip_install("faster-whisper==1.2.1", "av<19", "httpx", "python-dotenv")
+    .uv_pip_install("faster-whisper==1.2.1", "av<19", "httpx")
     .add_local_python_source("x_bookmarks_rag")
 )
 
@@ -65,7 +73,7 @@ class Model:
         # client still waiting. Keep the error and fail the first call.
         self.load_error: str | None = None
         try:
-            model = WhisperModel(MODEL, device="cuda", compute_type="float16")
+            model = WhisperModel(MODAL_MODEL, device="cuda", compute_type="float16")
             self.pipeline = BatchedInferencePipeline(model)
         except Exception as exc:
             self.load_error = repr(exc)
@@ -115,6 +123,66 @@ def modal_transcriber(jobs: list[Job]) -> Iterator[dict]:
 
 
 # --------------------------------------------------------------------------
+# On this Mac, through MLX.
+# --------------------------------------------------------------------------
+
+
+def local_transcriber(jobs: list[Job]) -> Iterator[dict]:
+    from silero_vad import load_silero_vad
+
+    vad = load_silero_vad()
+    with httpx.Client(timeout=120, follow_redirects=True) as client:
+        for job in jobs:
+            yield _transcribe_locally(client, vad, job)
+
+
+def has_audio(path: str) -> bool:
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path],
+        capture_output=True, text=True, check=True,
+    )
+    return bool(probe.stdout.strip())
+
+
+def _transcribe_locally(client: httpx.Client, vad, job: Job) -> dict:
+    import mlx_whisper
+    import numpy as np
+    import torch
+    from mlx_whisper.audio import SAMPLE_RATE, load_audio
+    from silero_vad import get_speech_timestamps
+
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as f:
+            with client.stream("GET", job.mp4) as r:
+                r.raise_for_status()
+                expected = int(r.headers.get("content-length", 0))
+                for block in r.iter_bytes():
+                    f.write(block)
+            f.flush()
+            if expected and f.tell() != expected:
+                raise IOError(f"short download: {f.tell()} of {expected} bytes")
+            # ffmpeg fails outright on a clip with no audio track.
+            if not has_audio(f.name):
+                return {"url": job.url, "segments": [], "lang": None}
+            audio = np.array(load_audio(f.name))
+            # Whisper invents words over silence ("Thank you."), so it only
+            # hears the spans the voice detector marks as speech.
+            spans = get_speech_timestamps(
+                torch.from_numpy(audio), vad, sampling_rate=SAMPLE_RATE, return_seconds=True
+            )
+            if not spans:
+                return {"url": job.url, "segments": [], "lang": None}
+            clips = [t for span in spans for t in (span["start"], span["end"])]
+            result = mlx_whisper.transcribe(
+                audio, path_or_hf_repo=LOCAL_MODEL, clip_timestamps=clips, verbose=None
+            )
+            segments = [(s["start"], s["end"], s["text"].strip()) for s in result["segments"]]
+            return {"url": job.url, "segments": segments, "lang": result["language"]}
+    except Exception as exc:
+        return {"url": job.url, "error": f"{type(exc).__name__}: {exc}"[:500]}
+
+
+# --------------------------------------------------------------------------
 # Local side.
 # --------------------------------------------------------------------------
 
@@ -142,8 +210,8 @@ def to_html(segments: Iterable[tuple[float, float, str]]) -> str:
 
 def pending(conn: sqlite3.Connection, *, retry_failed: bool = False) -> list[Job]:
     """Videos never transcribed, plus failed ones when asked. Longest first, so
-    containers finish together. A failure is not retried on its own: each run
-    starts GPUs, and the usual failure is a video deleted at X."""
+    Modal containers finish together. A failure is not retried on its own:
+    the usual failure is a video deleted at X, which fails again."""
     failed = {
         r["url"]: bool(r["error"])
         for r in conn.execute("SELECT url, error FROM documents WHERE kind = 'video'")
@@ -183,9 +251,11 @@ def run(
     conn: sqlite3.Connection,
     jobs: list[Job],
     *,
-    transcriber: Transcriber = modal_transcriber,
+    use_modal: bool = False,
+    transcriber: Transcriber | None = None,
     on_progress=None,
 ) -> dict[str, int]:
+    transcriber = transcriber or (modal_transcriber if use_modal else local_transcriber)
     by_url = {j.url: j for j in jobs}
     tally = {"ok": 0, "silent": 0, "failed": 0}
     for done, result in enumerate(transcriber(jobs), 1):

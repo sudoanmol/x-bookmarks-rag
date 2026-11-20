@@ -13,10 +13,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from . import config, db
-
-# Groq free tier, whisper-large-v3-turbo: audio seconds per day.
-GROQ_AUDIO_SECONDS_PER_DAY = 28_800
+from . import db
 
 ALIVE = "removed_at IS NULL"
 
@@ -207,7 +204,6 @@ def render(stats: dict, console: Console | None = None) -> None:
     console.print(Panel(media, title="Media", border_style="cyan"))
 
     if stats["video_count"]:
-        quota_days = stats["video_seconds"] / GROQ_AUDIO_SECONDS_PER_DAY
         video = Table.grid(padding=(0, 2))
         video.add_column(style="bold")
         video.add_column()
@@ -220,10 +216,6 @@ def render(stats: dict, console: Console | None = None) -> None:
         video.add_row(
             "[dim]Download, best variant[/dim]",
             f"[dim]{_fmt_bytes(stats['video_bytes_best'])} — never needed for speech[/dim]",
-        )
-        video.add_row(
-            "Groq free transcription",
-            f"{quota_days:.2f} of one day's quota ({GROQ_AUDIO_SECONDS_PER_DAY:,}s/day)",
         )
         console.print(Panel(video, title="Video — the phase 2 decision", border_style="yellow"))
 
@@ -259,5 +251,4 @@ def render(stats: dict, console: Console | None = None) -> None:
     work.add_row("Article fetches", f"{stats['link_total']:,} external URLs")
     work.add_row("X Article bodies", f"{stats['articles']:,} second-pass visits")
     work.add_row("Translations", f"{stats['non_english']:,} posts")
-    work.add_row("Groq key", "present" if config.GROQ_API_KEY else "[red]missing from .env[/red]")
     console.print(Panel(work, title="Phase 2 workload estimate", border_style="magenta"))

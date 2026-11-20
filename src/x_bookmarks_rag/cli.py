@@ -182,7 +182,7 @@ def _sync(
     stages = [
         ("capture", lambda: _capture(full, max_pages, headed)),
         ("extract", lambda: _extract(kinds), bool(kinds)),
-        ("caption", lambda: _caption(wait_for_batch=True), "image" not in exclude),
+        ("caption", _caption, "image" not in exclude),
         ("transcribe", _transcribe, "video" not in exclude),
         ("translate", lambda: _translate(exclude), translate),
         ("index", lambda: _index(exclude=exclude, translated=translate)),
@@ -308,7 +308,7 @@ def _extract(kinds: set[str], limit: int | None = None, retry: bool = False) -> 
     console.print(f"[green]{tally['ok']:,} extracted[/green] [dim]{tally['failed']:,} failed[/dim]")
 
 
-def _caption(limit: int | None = None, retry: bool = False, wait_for_batch: bool = False) -> None:
+def _caption(limit: int | None = None, retry: bool = False, use_modal: bool = False) -> None:
     from . import caption as caption_mod
 
     conn = db.connect()
@@ -318,28 +318,25 @@ def _caption(limit: int | None = None, retry: bool = False, wait_for_batch: bool
     if not jobs:
         console.print("[green]Every photo is captioned.[/green]")
         return
-    if wait_for_batch and len(jobs) < caption_mod.SYNC_MIN_PHOTOS:
-        console.print(
-            f"[dim]{len(jobs)} new photos wait for {caption_mod.SYNC_MIN_PHOTOS} before a GPU starts. "
-            "Run `xbm caption` to caption them now.[/dim]"
-        )
-        return
 
-    console.log(f"{len(jobs)} photos. Starting an H100; vLLM takes 5 to 8 minutes to load.")
+    if use_modal:
+        console.log(f"{len(jobs)} photos. Starting an H100; vLLM takes 5 to 8 minutes to load.")
+    else:
+        console.log(f"{len(jobs)} photos with {caption_mod.LOCAL_MODEL} in Ollama.")
 
     # Plain lines, not a status spinner: Modal draws its own live output.
     def on_progress(done: int, total: int, cap) -> None:
         if cap.error:
             console.log(f"[red]x[/red] {cap.media_key}: {escape(cap.error)}")
-        if done % caption_mod.BATCH == 0 or done == total:
+        elif not use_modal or done % caption_mod.MODAL_BATCH == 0 or done == total:
             console.log(f"{done}/{total} photos")
 
-    tally = caption_mod.run(conn, jobs, on_progress=on_progress)
+    tally = caption_mod.run(conn, jobs, use_modal=use_modal, on_progress=on_progress)
     conn.close()
     console.print(f"[green]{tally['ok']:,} captioned[/green] [dim]{tally['failed']:,} failed[/dim]")
 
 
-def _transcribe(limit: int | None = None, retry: bool = False) -> None:
+def _transcribe(limit: int | None = None, retry: bool = False, use_modal: bool = False) -> None:
     from . import transcribe as transcribe_mod
 
     conn = db.connect()
@@ -351,7 +348,8 @@ def _transcribe(limit: int | None = None, retry: bool = False) -> None:
         return
 
     hours = sum(j.duration_ms for j in jobs) / 3_600_000
-    console.log(f"{len(jobs)} videos, {hours:.1f} hours. Starting L4 GPUs; about a minute to load.")
+    where = "Starting L4 GPUs; about a minute to load." if use_modal else "Whisper runs on this Mac."
+    console.log(f"{len(jobs)} videos, {hours:.1f} hours. {where}")
 
     # Plain lines, not a status spinner: Modal draws its own live output.
     def on_progress(done: int, total: int, doc) -> None:
@@ -359,7 +357,7 @@ def _transcribe(limit: int | None = None, retry: bool = False) -> None:
         detail = escape(doc.error or f"{doc.word_count:,} words")
         console.log(f"{done}/{total} {mark} {escape(doc.url)} {detail}")
 
-    tally = transcribe_mod.run(conn, jobs, on_progress=on_progress)
+    tally = transcribe_mod.run(conn, jobs, use_modal=use_modal, on_progress=on_progress)
     conn.close()
     console.print(
         f"[green]{tally['ok']:,} transcribed[/green] [dim]{tally['silent']:,} silent, "
@@ -369,10 +367,6 @@ def _transcribe(limit: int | None = None, retry: bool = False) -> None:
 
 def _translate(exclude: frozenset[str] = frozenset()) -> None:
     from . import translate as translate_mod
-
-    if not config.GROQ_API_KEY:
-        console.print("[yellow]GROQ_API_KEY is missing from .env, so nothing was translated.[/yellow]")
-        return
 
     conn = db.connect()
     jobs = translate_mod.pending(conn, exclude=exclude)
@@ -413,6 +407,7 @@ def _index(rebuild: bool = False, exclude: frozenset[str] = frozenset(), transla
 
 Limit = typer.Option(None, "--limit", "-n", help="Stop after this many items.")
 Retry = typer.Option(False, "--retry", help="Try the failed items again.")
+UseModal = typer.Option(False, "--modal", help="Run on Modal GPUs instead of this Mac. Pays off only for a big backfill.")
 
 
 @app.command(rich_help_panel="Pipeline stages")
@@ -422,15 +417,15 @@ def extract(limit: int = Limit, retry: bool = Retry) -> None:
 
 
 @app.command(rich_help_panel="Pipeline stages")
-def caption(limit: int = Limit, retry: bool = Retry) -> None:
-    """Caption bookmark photos with a vision model on a Modal GPU."""
-    _caption(limit, retry)
+def caption(limit: int = Limit, retry: bool = Retry, use_modal: bool = UseModal) -> None:
+    """Caption bookmark photos with a local vision model, or on Modal."""
+    _caption(limit, retry, use_modal)
 
 
 @app.command(rich_help_panel="Pipeline stages")
-def transcribe(limit: int = Limit, retry: bool = Retry) -> None:
-    """Transcribe bookmark videos with Whisper on Modal GPUs."""
-    _transcribe(limit, retry)
+def transcribe(limit: int = Limit, retry: bool = Retry, use_modal: bool = UseModal) -> None:
+    """Transcribe bookmark videos with Whisper on this Mac, or on Modal."""
+    _transcribe(limit, retry, use_modal)
 
 
 @app.command(rich_help_panel="Pipeline stages")

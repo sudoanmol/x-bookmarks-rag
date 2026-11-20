@@ -117,7 +117,7 @@ def test_run_commits_one_caption(workspace):
     conn.close()
     assert tally == {"ok": 1, "failed": 0}
     assert row["text"] == body
-    assert row["model"] == caption_mod.MODEL
+    assert row["model"] == caption_mod.LOCAL_MODEL
     assert row["error"] is None
     assert row["attempts"] == 1
 

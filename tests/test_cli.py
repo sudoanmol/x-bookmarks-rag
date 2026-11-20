@@ -79,21 +79,6 @@ def test_a_failed_stage_does_not_stop_the_index(stages, monkeypatch):
     assert [name for name, _ in stages][-1] == "index"
 
 
-def test_sync_waits_for_a_batch_of_photos(monkeypatch, tmp_path):
-    from x_bookmarks_rag import caption as caption_mod
-
-    ran = []
-    monkeypatch.setattr(cli.db, "connect", lambda: type("C", (), {"close": lambda self: None})())
-    monkeypatch.setattr(caption_mod, "run", lambda *a, **k: ran.append(1) or {"ok": 0, "failed": 0})
-    jobs = [caption_mod.Job(str(i), "u", "t") for i in range(caption_mod.SYNC_MIN_PHOTOS - 1)]
-    monkeypatch.setattr(caption_mod, "pending", lambda conn, retry_failed=False: jobs)
-
-    cli._caption(wait_for_batch=True)
-    assert ran == []
-    cli._caption()
-    assert ran == [1]
-
-
 def test_the_schedule_is_a_daily_job_that_alerts_on_failure(tmp_path):
     import plistlib
 

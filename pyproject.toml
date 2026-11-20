@@ -11,11 +11,12 @@ dependencies = [
     "httpx>=0.28.1",
     "markdownify>=1.2.3",
     "mcp>=2.0.0",
+    "mlx-whisper>=0.4.3 ; sys_platform == 'darwin'",
     "modal>=1.6.3",
     "ollama>=0.6.2",
     "playwright>=1.62.0",
-    "python-dotenv>=1.2.3",
     "rich>=15.0.0",
+    "silero-vad>=6.2.3 ; sys_platform == 'darwin'",
     "sqlite-vec>=0.1.9",
     "typer>=0.27.1",
 ]

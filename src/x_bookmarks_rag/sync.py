@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -99,20 +100,20 @@ def services() -> dict[str, str]:
     """Each outside thing a stage needs: "ready", or what is wrong."""
     import httpx
 
-    from . import session
+    from . import caption, session
 
     out = {
         "x_session": "ready" if session.session_exists() else "missing: the owner must run `xbm login`",
-        "groq_key": "ready" if config.GROQ_API_KEY else "missing: set GROQ_API_KEY in .env (translate)",
     }
     try:
-        tags = httpx.get("http://127.0.0.1:11434/api/tags", timeout=2).json()["models"]
-        pulled = any(m["name"].startswith("embeddinggemma") for m in tags)
-        out["ollama"] = "ready" if pulled else "missing: `ollama pull embeddinggemma`"
+        tags = {m["name"] for m in httpx.get("http://127.0.0.1:11434/api/tags", timeout=2).json()["models"]}
+        missing = [m for m in ("embeddinggemma:latest", caption.LOCAL_MODEL) if m not in tags]
+        out["ollama"] = f"missing: `ollama pull {' '.join(missing)}`" if missing else "ready"
     except Exception:
-        out["ollama"] = "not running (index, search)"
+        out["ollama"] = "not running (caption, translate, index, search)"
+    out["ffmpeg"] = "ready" if shutil.which("ffprobe") else "missing: `brew install ffmpeg` (transcribe)"
     modal = (Path.home() / ".modal.toml").exists() or bool(os.environ.get("MODAL_TOKEN_ID"))
-    out["modal"] = "ready" if modal else "missing: run `modal setup` (caption, transcribe)"
+    out["modal"] = "ready" if modal else "not set up: only `--modal` backfills need it (`modal setup`)"
     return out
 
 

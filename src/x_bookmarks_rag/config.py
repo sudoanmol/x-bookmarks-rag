@@ -7,13 +7,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-# Explicit path: find_dotenv() walks up from the calling frame, which breaks
-# when the caller has no file (a stdin script, a REPL).
-load_dotenv(PROJECT_ROOT / ".env")
 
 # The session file holds a live X login. It stays outside the repository so a
 # stray `git add -f` can never commit it.
@@ -35,9 +29,6 @@ SYNC_LOCK = DATA_DIR / "sync.lock"
 
 BOOKMARKS_URL = "https://x.com/i/bookmarks"
 LOGIN_URL = "https://x.com/login"
-
-# Set in .env. Phase 2 uses it; phase 1 only reports whether it is present.
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 
 # Pacing for the capture scroll loop, in milliseconds.
 SCROLL_DELAY_MIN_MS = 800

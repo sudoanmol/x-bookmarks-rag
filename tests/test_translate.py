@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
+from types import SimpleNamespace
 
-import httpx
+
 import pytest
 
 from x_bookmarks_rag import index as index_mod
@@ -43,37 +43,28 @@ def test_long_text_splits_on_paragraphs_within_the_limit():
     assert "".join(parts).replace("\n\n", "") == "".join(paras)
 
 
-def groq(replies: list[httpx.Response]):
+def ollama(replies: list[str]):
+    """A stand-in for ollama.chat that answers from a fixed list."""
     calls = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(request.content))
-        return replies.pop(0)
+    def chat(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(message=SimpleNamespace(content=replies.pop(0)))
 
-    return httpx.Client(transport=httpx.MockTransport(handler)), calls
-
-
-def reply(content: str) -> httpx.Response:
-    return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+    return chat, calls
 
 
 def test_english_text_translates_to_none():
-    client, calls = groq([reply("ENGLISH")])
-    assert translate_mod.groq_translator(client)("simplicity") is None
+    chat, calls = ollama(["ENGLISH"])
+    assert translate_mod.ollama_translator(chat)("simplicity") is None
     assert calls[0]["model"] == translate_mod.MODEL
-
-
-def test_429_waits_then_translates():
-    client, _ = groq([httpx.Response(429, headers={"retry-after": "2"}), reply("My stack.")])
-    slept = []
-    assert translate_mod.groq_translator(client, sleep=slept.append)("俺のスタック") == "My stack."
-    assert slept == [2.0]
+    assert calls[0]["think"] is False
 
 
 def test_pieces_join_and_english_pieces_keep_their_text():
     text = "字" * 1000 + "\n\n" + "plain English here " * 60
-    client, calls = groq([reply("Character"), reply("ENGLISH")])
-    out = translate_mod.groq_translator(client)(text)
+    chat, calls = ollama(["Character", "ENGLISH"])
+    out = translate_mod.ollama_translator(chat)(text)
     assert len(calls) == 2
     assert out == "Character\n\n" + ("plain English here " * 60)
 
