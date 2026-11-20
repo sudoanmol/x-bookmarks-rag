@@ -30,6 +30,8 @@ class Chunk:
     position: int
     text: str
     lang: str | None
+    # What the chunk belongs to. Most pieces of a long page never name it.
+    title: str | None = None
 
 
 def split_long(text: str) -> list[str]:
@@ -181,6 +183,7 @@ def chunks_for_documents(rows: list[sqlite3.Row]) -> list[Chunk]:
                     position=position,
                     text=piece,
                     lang=row["lang"],
+                    title=row["title"],
                 )
             )
     return out

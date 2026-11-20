@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     source      TEXT NOT NULL,
     ref         TEXT,
     position    INTEGER NOT NULL,
+    title       TEXT,
     text        TEXT NOT NULL,
     source_text TEXT,
     lang        TEXT,
@@ -38,7 +39,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vec USING vec0(
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
-    text, content='chunks', content_rowid='id'
+    text, content='chunks', content_rowid='id', tokenize='porter unicode61'
 );
 """
 
@@ -126,11 +127,9 @@ def build(
     `translated=False` indexes foreign chunks in their original language.
     """
     if rebuild:
-        conn.executescript(
-            "DELETE FROM chunk_vec; DELETE FROM chunks; "
-            "INSERT INTO chunk_fts(chunk_fts) VALUES('delete-all');"
-        )
-        conn.commit()
+        # Dropped, not emptied, so a schema change takes effect here (AGENTS.md, lesson 11).
+        conn.executescript("DROP TABLE chunk_fts; DROP TABLE chunk_vec; DROP TABLE chunks;")
+        conn.executescript(SCHEMA)
 
     desired = {
         tweet_id: kept
@@ -149,7 +148,8 @@ def build(
             # A translated chunk embeds and matches as English, and keeps its original.
             text = english.get(_hash(p.text))
             source_text = p.text if text else None
-            want[_hash(text or p.text)] = (p, text or p.text, source_text)
+            # The title is part of what gets embedded, so a new title must re-embed.
+            want[_hash(f"{p.title or ''}\n{text or p.text}")] = (p, text or p.text, source_text)
         have = existing.get(tweet_id, set())
         if want.keys() == have:
             continue
@@ -162,10 +162,10 @@ def build(
             removed += len(stale)
 
         conn.executemany(
-            "INSERT INTO chunks(tweet_id, source, ref, position, text, source_text, lang, hash) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO chunks(tweet_id, source, ref, position, title, text, source_text, lang, hash) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
-                (p.tweet_id, p.source, p.ref, p.position, text, source_text, p.lang, h)
+                (p.tweet_id, p.source, p.ref, p.position, p.title, text, source_text, p.lang, h)
                 for h, (p, text, source_text) in want.items()
             ],
         )
@@ -189,12 +189,12 @@ def build(
     conn.commit()
 
     pending = conn.execute(
-        "SELECT id, text FROM chunks WHERE id NOT IN (SELECT chunk_id FROM chunk_vec)"
+        "SELECT id, title, text FROM chunks WHERE id NOT IN (SELECT chunk_id FROM chunk_vec)"
     ).fetchall()
 
     for start in range(0, len(pending), 32):
         window = pending[start : start + 32]
-        vectors = embed.embed_documents([r["text"] for r in window])
+        vectors = embed.embed_documents([embed.as_document(r["text"], r["title"]) for r in window])
         conn.executemany(
             "INSERT INTO chunk_vec(chunk_id, embedding) VALUES(?, ?)",
             [(r["id"], sqlite_vec.serialize_float32(v)) for r, v in zip(window, vectors)],

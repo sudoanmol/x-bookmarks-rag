@@ -278,3 +278,24 @@ def test_date_filters_use_the_post_date(indexed):
     assert ids(after=date(2025, 2, 3)) == {"1002", "1004"}
     assert ids(before=date(2025, 1, 1)) == {"1001"}
     assert ids(after=date(2025, 1, 1), before=date(2025, 3, 1)) == {"1003", "1004"}
+
+
+def test_every_piece_of_a_document_carries_its_title():
+    row = {"url": "https://e.com", "kind": "link", "tweet_id": "1", "title": "T", "lang": "en",
+           "site": "E", "screen_name": "a", "body": "<p>" + "word " * 3_000 + "</p>"}
+    pieces = chunk_mod.chunks_for_documents([row])
+    assert len(pieces) > 1
+    assert {p.title for p in pieces} == {"T"}
+
+
+def test_keyword_search_stems(indexed):
+    indexed.execute("INSERT INTO chunks(tweet_id, source, position, text, hash) VALUES('1001', 'post', 9, 'caching layers', 'h')")
+    indexed.execute("INSERT INTO chunk_fts(chunk_fts) VALUES('rebuild')")
+    rowid = indexed.execute("SELECT id FROM chunks WHERE hash = 'h'").fetchone()[0]
+    assert rowid in search_mod._lexical_ranks(indexed, "cache layer", 10)
+
+
+def test_eval_scores_ranks():
+    from x_bookmarks_rag import evaluate
+
+    assert evaluate.score([1, 5, None, 2]) == {"n": 4, "r@1": 0.25, "r@5": 0.75, "mrr": (1 + 0.2 + 0.5) / 4}
