@@ -223,8 +223,10 @@ captioned 583 photos in about 15 GPU minutes, and faster-whisper on 8 L4s did
 and the free credits run out ($30 a month; the 2026-11-20 sync hit the spend
 limit). Measured on the owner's M3 Pro (18 GB): `gemma4:e4b` captions in 7 to
 13 s a photo and recovers 83% of the words the 27B model read off 10
-text-heavy photos; `qwen3-vl:8b` and `gemma4:12b` are not compared yet; MLX Whisper `large-v3-turbo` runs about 13 times faster than real
-time. `--modal` keeps the GPU path for a big backfill. **The owner pays for
+text-heavy photos. MLX Whisper `large-v3-turbo` runs about 13 times faster than
+real time. Two alternatives were dropped: `qwen3-vl:8b` ignores `think: false`,
+thinks through its whole 2,048-token budget, and returns nothing; running
+`gemma4:12b` froze the Mac (§6, lesson 33). `--modal` keeps the GPU path for a big backfill. **The owner pays for
 every GPU second: after any Modal run, confirm `modal container list --json`
 prints `[]`.** The Modal apps are ephemeral (`app.run()`), so they stop when
 the command exits.
@@ -342,6 +344,11 @@ Each of these cost real time. Do not rediscover them.
 32. **launchd starts jobs with a bare PATH** (`/usr/bin:/bin:/usr/sbin:/sbin`),
     which has no Homebrew `ffprobe`. `xbm schedule` writes Homebrew's folder
     into the job's `EnvironmentVariables`.
+33. **One model in memory at a time; `gemma4:e4b` is the ceiling.** On the
+    owner's 18 GB M3 Pro with a 94%-full disk, testing `gemma4:12b` while
+    another model was likely still loaded froze the Mac and needed a hard
+    restart. Ollama keeps a model loaded for 5 minutes, so `local_captioner`
+    unloads it (`keep_alive=0`) before Whisper starts.
 
 ---
 

@@ -148,9 +148,13 @@ def modal_captioner(batches: Iterable[list[str]]) -> Iterator[list[dict]]:
 
 
 def local_captioner(batches: Iterable[list[str]]) -> Iterator[list[dict]]:
-    with httpx.Client(timeout=30, follow_redirects=True) as client:
-        for urls in batches:
-            yield [_caption_locally(client, url) for url in urls]
+    try:
+        with httpx.Client(timeout=30, follow_redirects=True) as client:
+            for urls in batches:
+                yield [_caption_locally(client, url) for url in urls]
+    finally:
+        # Free the memory before Whisper loads: two models at once froze an 18 GB Mac.
+        ollama.generate(model=LOCAL_MODEL, keep_alive=0)
 
 
 def _caption_locally(client: httpx.Client, url: str) -> dict:
