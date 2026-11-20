@@ -39,14 +39,14 @@ flowchart TD
     RAW -->|normalize| DB[("SQLite<br/>bookmarks · authors · media · links")]
 
     DB -->|"extract<br/>Playwright + Defuddle"| DOCS[("documents<br/>pages · X Articles")]
-    DB -->|"caption<br/>Qwen3.8 on a Modal H100"| CAP[("captions<br/>photo text + description")]
-    DB -->|"transcribe<br/>Whisper on Modal L4s"| VID[("documents<br/>timestamped transcripts")]
+    DB -->|"caption<br/>gemma4 via Ollama"| CAP[("captions<br/>photo text + description")]
+    DB -->|"transcribe<br/>Whisper via MLX"| VID[("documents<br/>timestamped transcripts")]
 
     DOCS --> CHUNK["chunk"]
     CAP --> CHUNK
     VID --> CHUNK
     DB --> CHUNK
-    CHUNK -->|"translate<br/>Groq gpt-oss-120b"| TR[("translations")]
+    CHUNK -->|"translate<br/>gemma4 via Ollama"| TR[("translations")]
     TR --> CHUNK
     CHUNK -->|"embed<br/>embeddinggemma via Ollama"| IDX[("chunks · chunk_vec · chunk_fts")]
 
@@ -59,23 +59,26 @@ Data flows one way. Each stage reads only what the stage before it wrote, and
 handles only what is new. Raw pages stay on disk, so the database can always
 be rebuilt with `xbm normalize` without touching X again.
 
-| Stage | Runs on | Cost |
-| --- | --- | --- |
-| capture, normalize, extract | your machine | free |
-| caption | Modal, one H100 | about $1 for 600 photos |
-| transcribe | Modal, up to 8 L4s | under $1 for 51 hours of video |
-| translate | Groq | free tier |
-| embed, index, search | your machine (Ollama) | free |
+Every stage runs on your machine, and none needs an API key.
+
+| Stage | Runs on |
+| --- | --- |
+| capture, normalize, extract | Playwright |
+| caption, translate | `gemma4:e4b` in Ollama |
+| transcribe | Whisper `large-v3-turbo` through MLX |
+| embed, index, search | `embeddinggemma` in Ollama |
+
+For a big backfill, `xbm caption --modal` and `xbm transcribe --modal` run on
+[Modal](https://modal.com) GPUs instead: about $1 for 600 photos on one H100,
+and under $1 for 51 hours of video on up to 8 L4s.
 
 ## Requirements
 
+- An Apple Silicon Mac
 - [uv](https://docs.astral.sh/uv/)
-- [Ollama](https://ollama.com) with `embeddinggemma` pulled
-- A [Modal](https://modal.com) account, for captions and transcripts
-- A [Groq](https://console.groq.com/keys) API key, for translation
-
-Each remote service is optional. Leave out what you do not want (see
-[Choosing what to index](#choosing-what-to-index)).
+- [Ollama](https://ollama.com)
+- `ffmpeg` (`brew install ffmpeg`), for transcripts
+- Optional: a [Modal](https://modal.com) account, for `--modal` backfills
 
 ## Install
 
@@ -84,17 +87,17 @@ git clone https://github.com/sudoanmol/x-bookmarks-rag
 cd x-bookmarks-rag
 uv tool install --editable .
 "$(uv tool dir)/x-bookmarks-rag/bin/playwright" install chromium
-ollama pull embeddinggemma
-uvx modal setup           # captions and transcripts
-cp .env.example .env      # then set GROQ_API_KEY, for translation
+ollama pull embeddinggemma gemma4:e4b
 ```
+
+Whisper downloads itself the first time it runs.
 
 This puts `xbm` and `xbm-mcp` on your `PATH`, so they work from any directory.
 If your shell cannot find them, run `uv tool update-shell` and open a new
 terminal.
 
-Keep the clone where it is: the install is editable, and `.env` and `data/`
-live in the repository. Code changes apply at once. After a dependency changes,
+Keep the clone where it is: the install is editable, and `data/` lives in the
+repository. Code changes apply at once. After a dependency changes,
 run `uv tool install --editable --force .` from the clone.
 
 ## Use
@@ -103,12 +106,14 @@ run `uv tool install --editable --force .` from the clone.
 xbm login          # opens a browser; sign in to X once
 xbm sync           # capture, enrich, and index what is new
 xbm search "the article about kv caching"
-xbm status         # coverage per stage, and what each stage needs
+xbm status         # the last sync, coverage per stage, what each stage needs
 ```
 
 `xbm sync` runs every stage in order: capture, extract, caption, transcribe,
 translate, index. If one stage fails, the others still run, so new posts
-still reach the index, and the command exits non-zero.
+still reach the index, and the command exits non-zero. Only one sync runs at
+a time. Once a week a sync walks every bookmark, to notice the ones you
+un-bookmarked.
 
 Search options:
 
@@ -130,27 +135,21 @@ Each stage is also its own command, for reruns and repairs:
 ```sh
 xbm capture        # capture only
 xbm extract        # pages and X Articles   (--limit, --retry)
-xbm caption        # photos                 (--limit, --retry)
-xbm transcribe     # videos                 (--limit, --retry)
+xbm caption        # photos                 (--limit, --retry, --modal)
+xbm transcribe     # videos                 (--limit, --retry, --modal)
 xbm translate      # foreign chunks
 xbm index          # chunk and embed        (--rebuild)
 xbm normalize      # rebuild the database from raw pages
 ```
 
-Two rules keep GPU spend down:
-
-- **Photos wait for a batch.** The vision model takes 5 to 8 minutes to start,
-  the same for 1 photo as for 600, so `xbm sync` captions only once 20 new
-  photos are waiting. `xbm caption` captions whatever is waiting, right away.
-- **Failures wait for you.** A failed photo or video is not retried on its
-  own, because the usual failure is media deleted at X. Pass `--retry`.
+A failed photo or video is not retried on its own, because the usual failure
+is media deleted at X. Pass `--retry`.
 
 ## Sync every day
 
 `xbm schedule` prints a launchd job that runs `xbm sync` once a day and logs to
 `data/sync.log`. If the sync fails, including when your X session has expired,
-macOS shows a notification. Enabling it means GPU stages run unattended, on your
-Modal account.
+macOS shows a notification.
 
 ```sh
 xbm schedule --hour 3 > ~/Library/LaunchAgents/com.x-bookmarks.sync.plist
@@ -190,7 +189,7 @@ Include it again and the next `xbm index` brings it back.
 
 ## Use it from a coding agent (MCP)
 
-`xbm-mcp` is a stdio MCP server with four tools:
+`xbm-mcp` is a stdio MCP server with six tools:
 
 | Tool | Returns |
 | --- | --- |
@@ -198,6 +197,8 @@ Include it again and the next `xbm index` brings it back.
 | `list_bookmarks(limit, offset, author, source, after, before, saved_after)` | Bookmarks without a query, newest saved first. |
 | `get_bookmark(tweet_id)` | Full post, quoted post, author, links, and media with captions. Never document bodies. |
 | `read_document(tweet_id_or_url, query, offset, position)` | The page or transcript behind a bookmark. With `query`, the best passages inside it. With `position`, that passage and its neighbours. Otherwise, bounded pages with `has_more`. |
+| `sync_bookmarks()` | Starts `xbm sync` in the background and returns at once. |
+| `sync_status()` | Whether a sync is running, how the last one ended and why, coverage counts, and which services are ready. |
 
 ### Claude Code
 
@@ -244,14 +245,14 @@ expires, capture stops with an error instead of reporting zero bookmarks.
 
 ```sh
 uv sync
-uv run pytest -q          # offline, about one second
+uv run pytest -q          # offline, about two seconds
 xbm eval                  # score search against data/eval.tsv
 ```
 
 Each line of `data/eval.tsv` is `query<TAB>tweet_id<TAB>label`.
 
-Tests use synthetic GraphQL fixtures and stub every network call: Modal, Groq,
-and Ollama. `AGENTS.md` holds the design decisions, the measurements behind
+Tests use synthetic GraphQL fixtures and stub every model and network call:
+Ollama, MLX, and Modal. `AGENTS.md` holds the design decisions, the measurements behind
 them, and the lessons that cost real time.
 
 ## Terms of service

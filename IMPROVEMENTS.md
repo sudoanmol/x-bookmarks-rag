@@ -30,9 +30,10 @@ about ±0.1, so small differences are not proof. `AGENTS.md` §5 has the scores.
 
 ### Scheduled sync
 
-`xbm schedule` prints the launchd job, and the README shows how to enable it. It
-is not enabled, because it spends Modal credits unattended. The job has not run
-under launchd; only its plist has been validated.
+`xbm schedule` prints the launchd job, and the README shows how to enable it.
+Every stage now runs locally, so it no longer spends Modal credits. It waits on
+a real local sync passing first. A weekly full walk needs no second job:
+`xbm sync` does one when the last is a week old.
 
 ### Thread capture
 

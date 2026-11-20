@@ -4,9 +4,9 @@ Natural-language search over the owner's X (Twitter) bookmarks. It captures
 bookmarks with a real browser, extracts the full text behind articles and
 links, embeds everything locally, and searches with hybrid retrieval.
 
-No X API. Everything runs on this machine, except two remote services:
-Groq on its free tier for translation, and Modal (owner's free credits) for GPU
-captions and transcripts.
+No X API, and no API keys. Everything runs on this machine. Modal (owner's free
+credits) is optional: `--modal` runs captions or transcripts on its GPUs, which
+only pays off for a big backfill.
 
 The pipeline and MCP server are done.
 
@@ -26,7 +26,7 @@ These come from the owner. They override your defaults.
 | Add dependencies with `uv add`. Never hand-edit `pyproject.toml`. | Keeps the lock file correct. |
 | Use `trash`, never `rm`. | A hook blocks `rm`. |
 | Never pass `-c user.email` or `-c user.name` to git. | The global git config is already correct. The owner had to clean up commits once because of this. |
-| Never commit secrets. `.env` holds `GROQ_API_KEY`. | |
+| Never commit secrets. | The X session file is the one secret (below). |
 | Push only when the owner asks. | |
 | Do not add backward compatibility, fallbacks, or migrations. Remove the old path. | Owner's rule. See §6, lesson 11, for how schema changes are done here. |
 | Do not build speculative abstractions. Build the simplest thing that fully meets the requirement. | Owner's rule: "refuse to solve problems we don't have". |
@@ -49,24 +49,24 @@ outside the repo on purpose.
 ```bash
 uv run xbm login      # opens a browser; the owner signs in by hand
 uv run xbm sync       # every stage below, in order, on what is new
-uv run xbm status     # coverage per stage, and readiness of each service
+uv run xbm status     # the last sync, coverage per stage, readiness of each service
 uv run xbm capture    # capture new bookmarks since the watermark
 uv run xbm inspect    # report what the captured data contains
 uv run xbm normalize  # rebuild the DB from raw pages on disk
 uv run xbm extract    # fetch full text behind articles and links
-uv run xbm caption    # vision model on a Modal GPU (--limit, --retry)
-uv run xbm transcribe # Whisper on Modal GPUs (--limit, --retry)
-uv run xbm translate  # Groq gpt-oss-120b over foreign chunks
+uv run xbm caption    # gemma4:e4b in Ollama (--limit, --retry, --modal)
+uv run xbm transcribe # MLX Whisper on this Mac (--limit, --retry, --modal)
+uv run xbm translate  # gemma4:e4b in Ollama over foreign chunks
 uv run xbm index      # chunk and embed  (--rebuild, --no-* exclusions)
 uv run xbm search "..."  # hybrid search  (-n, --author, --source)
 uv run xbm eval       # score search against data/eval.tsv
 uv run xbm schedule   # print a launchd job for a daily sync
 
-uv run pytest -q      # 148 tests, all offline, ~1s
+uv run pytest -q      # 155 tests, all offline, ~2s
 ```
 
-Ollama must be running, with `embeddinggemma` pulled. That is the only model
-the project needs.
+Ollama must be running, with `embeddinggemma` and `gemma4:e4b` pulled.
+Transcription needs `ffmpeg` from Homebrew; Whisper downloads itself on first use.
 
 The owner also has a global `xbm` and `xbm-mcp`, from
 `uv tool install --editable .`. Run that with `--force` after a dependency
@@ -86,9 +86,9 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
                            bookmarks / authors / media / links
                               |
                     extract (Playwright + Defuddle)  ->  documents
-                    caption (Modal + vLLM)           ->  captions
-                    transcribe (Modal + Whisper)     ->  documents (kind video)
-                    translate (Groq)                 ->  translations
+                    caption (Ollama, or Modal + vLLM)    ->  captions
+                    transcribe (MLX, or Modal Whisper) ->  documents (kind video)
+                    translate (Ollama)               ->  translations
                               |
                            chunk  ->  embed  ->  chunks + chunk_vec + chunk_fts
                               |
@@ -97,22 +97,23 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
 
 | Module | Job |
 | --- | --- |
-| `config.py` | Paths, URLs, pacing. Loads `.env` by **explicit path** (§6, lesson 9). |
+| `config.py` | Paths, URLs, pacing, and the exclusions in `config.toml`. |
 | `session.py` | Saves and loads the browser storage state. |
 | `capture.py` | Drives the bookmarks page and intercepts GraphQL responses. |
 | `parse.py` | Turns a GraphQL page into rows. Network-free, so it is fully testable. |
 | `normalize.py` | Rebuilds the DB from raw pages. |
 | `db.py` | Schema and idempotent upserts. Owns **all** tables. |
 | `extract.py` | Renders pages and pulls readable text with Defuddle. |
-| `caption.py` | Modal app (vLLM on one H100) plus the local job and save logic. |
-| `transcribe.py` | Modal app (faster-whisper on up to 8 L4s). Writes `documents` rows. |
-| `translate.py` | Picks foreign chunks, translates them with Groq, caches by text hash. |
+| `caption.py` | Captions photos in Ollama, or in a Modal app (vLLM on one H100). |
+| `transcribe.py` | Whisper through MLX behind a voice detector, or a Modal app (faster-whisper on up to 8 L4s). Writes `documents` rows. |
+| `translate.py` | Picks foreign chunks, translates them in Ollama, caches by text hash. |
 | `chunk.py` | Turns rows, documents, and captions into embeddable pieces. |
 | `embed.py` | Ollama calls. Asymmetric prefixes (§6, lesson 13). |
 | `index.py` | Builds `chunks`, `chunk_vec`, `chunk_fts`. Owns the vec0 connection. |
 | `search.py` | Hybrid retrieval with reciprocal rank fusion, snippets, and browsing. |
 | `evaluate.py` | Scores search against the labelled queries in `data/eval.tsv`. |
-| `mcp_server.py` | Stdio MCP tools for search, bookmark details, and document reading. |
+| `sync.py` | One sync at a time (a file lock), its recorded outcome, coverage counts, service checks. |
+| `mcp_server.py` | Stdio MCP tools for search, bookmark details, document reading, and sync. |
 | `inspect.py` | The gate report that drives build decisions. |
 | `cli.py` | Typer entry point. |
 
@@ -141,7 +142,7 @@ All tables live in `db.py`. `data/bookmarks.db`, WAL mode, `busy_timeout=30000`.
 | `chunks` | `id`, `tweet_id`, `source` (post/quote/article/link/image/video), `ref`, `position`, `title`, `text`, `source_text`, `lang`, `hash`. |
 | `chunk_vec` | vec0 virtual table, `FLOAT[768]`. |
 | `chunk_fts` | fts5 external-content table over `chunks.text`, Porter stemmed. |
-| `sync_state` | `watermark` = highest `sort_index` seen. `last_sync_at`. |
+| `sync_state` | `watermark` = highest `sort_index` seen. `last_sync_at` (last clean capture), `last_full_at`, and the current run: `sync_started_at`, `sync_stage`, `sync_finished_at`, `sync_failed`. |
 | `raw_pages` | Every captured GraphQL page. **The DB can always be rebuilt from these.** |
 
 Two design points worth keeping:
@@ -203,12 +204,6 @@ already about 0.9. R@1 (0.75) is the gap it could address.
 **YouTube speech is not captured.** yt-dlp got HTTP 429 fetching captions on the
 first request, so a fix needs more than a caption fetch.
 
-**Groq for enrichment, not embeddings.** Groq serves no embedding models.
-`translate.py` uses `openai/gpt-oss-120b` with `reasoning_effort: low`. The
-free tier allows 8,000 tokens per minute, prompt and reply together, so text
-goes in paragraph-aligned pieces of 1,500 characters and a 429 waits on
-`retry-after`.
-
 **Translation is per chunk, cached by text hash.** `xbm translate` builds the
 same chunks `xbm index` would, and asks about a chunk when its X tag is not
 English or its letters are mostly non-Latin. X's tag is wrong on most short
@@ -217,18 +212,24 @@ those and the cache stores NULL. `index.build` puts the English in
 `chunks.text` and the original in `chunks.source_text`. Of 35 candidates, 13
 were really foreign: 4 Chinese and 3 Japanese posts or quotes, their
 screenshots, a Chinese gist and repo page, a Japanese video, a Spanish post.
+Groq's `gpt-oss-120b` did that work until 2026-11-20; it now runs in Ollama,
+which needs no key. Long text still goes in paragraph-aligned pieces of 1,500
+characters, because a small model keeps to the instructions better on short input.
 
-**Captions run on Modal, not Groq.** The Groq free tier (8,000 tokens per
-minute, serial) needed days for 600 photos. Modal runs the same model,
-`Qwen/Qwen3.8-27B-FP8`, under vLLM on one H100: 583 photos in one run, about
-15 minutes of GPU and roughly $1. The app is ephemeral (`app.run()`), so it
-stops when `xbm caption` exits. **The owner pays for every GPU second: after
-any Modal run, confirm `modal container list --json` prints `[]`.**
+**Captions and transcripts run on this Mac; Modal is for backfills.** The
+first backfill ran on Modal: `Qwen/Qwen3.8-27B-FP8` under vLLM on one H100
+captioned 583 photos in about 15 GPU minutes, and faster-whisper on 8 L4s did
+51.2 hours of video in under 6 minutes. A daily sync brings a few dozen items,
+and the free credits run out ($30 a month; the 2026-11-20 sync hit the spend
+limit). Measured on the owner's M3 Pro (18 GB): `gemma4:e4b` captions in 7 to
+13 s a photo and recovers 83% of the words the 27B model read off 10
+text-heavy photos; `qwen3-vl:8b` and `gemma4:12b` are not compared yet; MLX Whisper `large-v3-turbo` runs about 13 times faster than real
+time. `--modal` keeps the GPU path for a big backfill. **The owner pays for
+every GPU second: after any Modal run, confirm `modal container list --json`
+prints `[]`.** The Modal apps are ephemeral (`app.run()`), so they stop when
+the command exits.
 
-**Transcripts run on Modal too, and are `documents` rows.** faster-whisper
-`large-v3-turbo` on up to 8 L4s did all 51.2 hours in under 6 minutes. This
-replaced the planned Groq + local `mlx-whisper` split: an M3 Pro would need
-about 2 hours. A transcript is a `documents` row with `kind = 'video'`, keyed
+**Transcripts are `documents` rows.** A transcript is a `documents` row with `kind = 'video'`, keyed
 by `https://x.com/<handle>/status/<id>/video/<n>`, with one `<p>` per minute
 led by `[m:ss]`. So chunking, search, and `read_document` (paging and query)
 needed no new code. `READABLE_SQL` exempts transcripts from the 60-word page
@@ -266,8 +267,12 @@ Each of these cost real time. Do not rediscover them.
 
 ### Everything else
 
-9. **`load_dotenv()` must take an explicit path.** `find_dotenv()` walks up
-   from the calling frame, which breaks for scripts run from stdin.
+9. **Whisper invents words over silence.** On a clip with audio but no
+   speech, MLX Whisper returned "Thank you." with `no_speech_prob` 0.0, so the
+   threshold cannot catch it. A Silero voice detector picks the speech spans
+   first, and Whisper hears only those (`clip_timestamps`). A clip with no
+   audio track at all makes ffmpeg fail, so `ffprobe` checks for one first:
+   3 of 4 "silent" clips sampled had none.
 10. **Defuddle returns HTML, not markdown**, even with `markdown: true`. That
     is fine and deliberate: `documents.body` keeps HTML because the `<a href>`
     and `<img src>` inside are what later layers need. Markup comes off at
@@ -322,7 +327,7 @@ Each of these cost real time. Do not rediscover them.
     tally alone read `0 extracted 0 failed`.
 28. **`uv tool install` ignores `uv.lock`.** The global tool resolves its own
     versions, so its Python and Playwright can differ from `.venv`. It must be
-    `--editable`, because `config.py` finds `.env` and `data/` relative to its
+    `--editable`, because `config.py` finds `data/` relative to its
     source file. Install its browser with
     `~/.local/share/uv/tools/x-bookmarks-rag/bin/playwright install chromium`.
     `.venv` has no browser, so run `xbm extract`, not `uv run xbm extract`.
@@ -331,6 +336,12 @@ Each of these cost real time. Do not rediscover them.
     It reads the first tab only, and private sheets fail with a 401.
 30. **The title goes in a column, not the chunk text.** Translations are cached
     by a hash of the chunk text, so editing the text would discard them.
+31. **Only a full walk that reached the end may mark removals.** One cut short
+    (timeout, `--max-pages`) used to soft-delete every bookmark it never
+    reached. `_capture` now checks `stop_reason == "end_of_list"`.
+32. **launchd starts jobs with a bare PATH** (`/usr/bin:/bin:/usr/sbin:/sbin`),
+    which has no Homebrew `ffprobe`. `xbm schedule` writes Homebrew's folder
+    into the job's `EnvironmentVariables`.
 
 ---
 
@@ -340,16 +351,19 @@ Each of these cost real time. Do not rediscover them.
   failed stage does not stop the rest; the run exits non-zero at the end.
   Each stage is a `_stage()` function in `cli.py` that its own command and
   `sync` both call.
+- **One sync at a time.** `sync` holds an `flock` on `data/sync.lock` for the
+  whole run, so launchd, the CLI, and the MCP server never overlap. The OS
+  drops the lock when the process dies, so it never goes stale. Each run
+  records its stage and outcome in `sync_state`, which `xbm status` and the
+  MCP `sync_status` tool read.
+- **A sync walks every bookmark once a week** (`sync.FULL_EVERY`), because only
+  a full walk notices un-bookmarked posts. No second launchd job.
 - **Exclusions persist** in `~/.config/x-bookmarks/config.toml`
   (`exclude = [...]`, `translate = true`), read by `config.settings()`.
   `--no-*` flags add to it for one run. An excluded source is skipped at its
   stage and dropped from the index (vectors too), but stays in the database.
-- **GPU stages never retry failures on their own**; only `--retry` does. The
-  usual failure is media deleted at X, and each try starts a GPU.
-- **`sync` captions only at 20 new photos** (`caption.SYNC_MIN_PHOTOS`). vLLM
-  startup costs the same 5 to 8 H100 minutes for 1 photo as for 600.
-  `xbm caption` ignores the threshold. Transcripts need no threshold: L4
-  startup is about a minute.
+- **Caption and transcribe never retry failures on their own**; only `--retry`
+  does. The usual failure is media deleted at X, which fails again.
 - **Progress is timestamped lines from `console.log`, not spinners.** A spinner
   shows only the latest item and leaves no record of what failed.
 
@@ -416,6 +430,16 @@ a way to know that deeper exists.
    - With `position` and one URL, it returns that passage and its neighbours.
    - Otherwise, it pages through with `offset` and returns `has_more`.
 
+5. **`sync_bookmarks()`** starts `xbm sync` detached and returns at once: a
+   sync takes minutes, longer than a tool call should block. It finds `xbm`
+   next to the server's own Python, so the global tool runs its own copy. If
+   a sync is running, it says so and starts nothing.
+
+6. **`sync_status()`** returns `state` (running, ok, failed, interrupted,
+   never), the current stage, `failed_stages`, `last_sync`, coverage `counts`,
+   and `services` ("ready" or the fix, such as `xbm login`). After a failed or
+   interrupted run it adds the last 40 lines of `data/sync.log`.
+
 ---
 
 ## 9. Backlog
@@ -427,7 +451,7 @@ owner's decision.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 148 tests, all offline, about one second. Keep it that way.
+- `uv run pytest -q` — 155 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:
