@@ -59,8 +59,10 @@ uv run xbm transcribe # Whisper on Modal GPUs (--limit, --retry)
 uv run xbm translate  # Groq gpt-oss-120b over foreign chunks
 uv run xbm index      # chunk and embed  (--rebuild, --no-* exclusions)
 uv run xbm search "..."  # hybrid search  (-n, --author, --source)
+uv run xbm eval       # score search against data/eval.tsv
+uv run xbm schedule   # print a launchd job for a daily sync
 
-uv run pytest -q      # 138 tests, all offline, ~1s
+uv run pytest -q      # 148 tests, all offline, ~1s
 ```
 
 Ollama must be running, with `embeddinggemma` pulled. That is the only model
@@ -108,7 +110,8 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
 | `chunk.py` | Turns rows, documents, and captions into embeddable pieces. |
 | `embed.py` | Ollama calls. Asymmetric prefixes (§6, lesson 13). |
 | `index.py` | Builds `chunks`, `chunk_vec`, `chunk_fts`. Owns the vec0 connection. |
-| `search.py` | Hybrid retrieval with reciprocal rank fusion. |
+| `search.py` | Hybrid retrieval with reciprocal rank fusion, snippets, and browsing. |
+| `evaluate.py` | Scores search against the labelled queries in `data/eval.tsv`. |
 | `mcp_server.py` | Stdio MCP tools for search, bookmark details, and document reading. |
 | `inspect.py` | The gate report that drives build decisions. |
 | `cli.py` | Typer entry point. |
@@ -135,9 +138,9 @@ All tables live in `db.py`. `data/bookmarks.db`, WAL mode, `busy_timeout=30000`.
 | `bookmark_documents` | View: which documents each bookmark has. A linked page belongs to **every** bookmark that links it, through `links`. Read documents through this, never `documents.tweet_id`. |
 | `captions` | `media_key` PK, `text`, `model`, `attempts`, `error`. No FK to `media`: `replace_media` deletes and reinserts on every normalize. |
 | `translations` | `hash` PK (of the original chunk text), `source_text`, `text` (NULL = already English), `model`. |
-| `chunks` | `id`, `tweet_id`, `source` (post/quote/article/link/image/video), `ref`, `position`, `text`, `source_text`, `lang`, `hash`. |
+| `chunks` | `id`, `tweet_id`, `source` (post/quote/article/link/image/video), `ref`, `position`, `title`, `text`, `source_text`, `lang`, `hash`. |
 | `chunk_vec` | vec0 virtual table, `FLOAT[768]`. |
-| `chunk_fts` | fts5 external-content table over `chunks`. |
+| `chunk_fts` | fts5 external-content table over `chunks.text`, Porter stemmed. |
 | `sync_state` | `watermark` = highest `sort_index` seen. `last_sync_at`. |
 | `raw_pages` | Every captured GraphQL page. **The DB can always be rebuilt from these.** |
 
@@ -179,6 +182,26 @@ the agent would then summarize the summary. Retrieval returns passages; the
 caller reasons.
 
 **One vector space** for all content types, rather than separate indexes.
+
+**Search changes are scored, not assumed.** `xbm eval` runs 56 queries written
+from a seeded sample of real passages. They live in `data/eval.tsv`, gitignored
+because they name real bookmarks. At 56 queries the 95% band is about ±0.1, so
+none of these separate cleanly:
+
+| Change, applied in turn | R@1 | R@5 | MRR | Outcome |
+| --- | --: | --: | --: | --- |
+| Baseline | 0.732 | 0.857 | 0.790 | |
+| Porter stemming | 0.732 | 0.911 | 0.798 | Kept |
+| Page title in EmbeddingGemma's title slot | 0.750 | 0.893 | 0.820 | Kept: link MRR 0.804 to 0.872, but article R@5 0.875 to 0.625 |
+| Also the title in BM25 | 0.750 | 0.893 | 0.818 | Dropped: every chunk of a page matches its title, which blurs search inside a page |
+| Also the post text on link chunks | 0.750 | 0.911 | 0.817 | Dropped: link MRR fell to 0.786 |
+| 2,000-character chunks, title slot on | 0.714 | 0.911 | 0.808 | Dropped: 74% more chunks, no gain |
+
+**A local reranker was not built.** It adds a dependency and latency, and R@5 is
+already about 0.9. R@1 (0.75) is the gap it could address.
+
+**YouTube speech is not captured.** yt-dlp got HTTP 429 fetching captions on the
+first request, so a fix needs more than a caption fetch.
 
 **Groq for enrichment, not embeddings.** Groq serves no embedding models.
 `translate.py` uses `openai/gpt-oss-120b` with `reasoning_effort: low`. The
@@ -302,6 +325,12 @@ Each of these cost real time. Do not rediscover them.
     `--editable`, because `config.py` finds `.env` and `data/` relative to its
     source file. Install its browser with
     `~/.local/share/uv/tools/x-bookmarks-rag/bin/playwright install chromium`.
+    `.venv` has no browser, so run `xbm extract`, not `uv run xbm extract`.
+29. **A Google Sheet renders no readable text**, even at `/htmlview`. Public
+    sheets export as CSV without a login, so `extract_sheet` skips the browser.
+    It reads the first tab only, and private sheets fail with a 401.
+30. **The title goes in a column, not the chunk text.** Translations are cached
+    by a hash of the chunk text, so editing the text would discard them.
 
 ---
 
@@ -331,7 +360,7 @@ Each of these cost real time. Do not rediscover them.
 `mcp_server.py` uses MCP 2.0 and stdio transport. The `xbm-mcp` entry point
 starts it.
 
-### Why three tools, not one
+### Why more than one tool
 
 Search returns **one passage per bookmark**, so a long thread cannot crowd out
 a sharp short post. That hides scale. Measured when the tools were designed:
@@ -349,10 +378,11 @@ a way to know that deeper exists.
 
 ### The tools
 
-1. **`search_bookmarks(query, limit=10, author=None, source=None, after=None, before=None)`**
+1. **`search_bookmarks(query, limit=10, author=None, source=None, after=None, before=None, saved_after=None)`**
    Wraps `search.search()`. Returns per hit: `tweet_id`, `url`, `author`,
-   `created_at`, `score`, `best_source`, `best_chunk` (the passage that
-   matched), `best_ref` (the page URL it came from), `chunk_count`,
+   `created_at`, `matched` (keyword, meaning, or both), `best_source`, `snippet`
+   (about 800 characters of the best passage), `best_ref` (the page URL it came
+   from), `best_position`, `chunk_count`,
    `word_count`, `media`, `lang`.
    `chunk_count` and `word_count` are what make tool 3 discoverable. Also
    `best_source_text` (the original of a translated passage) and, on the
@@ -371,26 +401,36 @@ a way to know that deeper exists.
    Each media item includes `caption` when one exists. Cheap and bounded,
    because document bodies stay out of it.
 
-3. **`read_document(tweet_id_or_url, query=None, offset=0)`**
+3. **`list_bookmarks(limit=20, offset=0, author, source, after, before, saved_after)`**
+   Browsing without a query, newest saved first (`sort_index`). `saved_by` and
+   `saved_after` use `captured_at`, the sync that first saw a bookmark, so they
+   are only as exact as the sync schedule. All 1,211 bookmarks from the first
+   sync share its date. `normalize` takes it from the raw run directory, so a
+   rebuild keeps it.
+
+4. **`read_document(tweet_id_or_url, query=None, offset=0, position=None)`**
    The extracted page text. It never returns a long document whole: the
    CHANGELOG is roughly 100,000 tokens and would destroy the caller's context.
    - With `query`, it runs the same hybrid search **restricted to that
      document** and returns the best passages.
-   - Without, it pages through with `offset` and returns `has_more`.
+   - With `position` and one URL, it returns that passage and its neighbours.
+   - Otherwise, it pages through with `offset` and returns `has_more`.
 ```
 
 ---
 
 ## 9. Backlog
 
-**Web UI.** Build it over the same `search.search()` function. Nothing else
-remains.
+**Web UI.** Build it over the same `search.search()` function.
+
+`IMPROVEMENTS.md` lists the rest, including thread capture, which needs the
+owner's decision.
 
 ---
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 138 tests, all offline, about one second. Keep it that way.
+- `uv run pytest -q` — 148 tests, all offline, about one second. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

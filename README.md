@@ -123,6 +123,8 @@ xbm search "agent harnesses" --after 2026-09-01 --before 2026-10-01
 Filters apply before ranking, so a filtered search draws on every match, not
 just the ones that ranked high overall. Dates are post dates.
 
+Each result says how it matched: `keyword`, `meaning`, or `both`.
+
 Each stage is also its own command, for reruns and repairs:
 
 ```sh
@@ -142,6 +144,18 @@ Two rules keep GPU spend down:
   photos are waiting. `xbm caption` captions whatever is waiting, right away.
 - **Failures wait for you.** A failed photo or video is not retried on its
   own, because the usual failure is media deleted at X. Pass `--retry`.
+
+## Sync every day
+
+`xbm schedule` prints a launchd job that runs `xbm sync` once a day and logs to
+`data/sync.log`. If the sync fails, including when your X session has expired,
+macOS shows a notification. Enabling it means GPU stages run unattended, on your
+Modal account.
+
+```sh
+xbm schedule --hour 3 > ~/Library/LaunchAgents/com.x-bookmarks.sync.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.x-bookmarks.sync.plist
+```
 
 ## Choosing what to index
 
@@ -176,13 +190,14 @@ Include it again and the next `xbm index` brings it back.
 
 ## Use it from a coding agent (MCP)
 
-`xbm-mcp` is a stdio MCP server with three tools:
+`xbm-mcp` is a stdio MCP server with four tools:
 
 | Tool | Returns |
 | --- | --- |
-| `search_bookmarks(query, limit, author, source, after, before)` | One passage per bookmark, with `chunk_count` and `word_count` so the caller knows when there is more to read, the original of a translated passage, and `last_sync` so the caller knows how fresh the index is. |
+| `search_bookmarks(query, limit, author, source, after, before, saved_after)` | One snippet per bookmark, from its best passage, with how it matched, `chunk_count` and `word_count` so the caller knows when there is more to read, the original of a translated passage, and `last_sync` so the caller knows how fresh the index is. |
+| `list_bookmarks(limit, offset, author, source, after, before, saved_after)` | Bookmarks without a query, newest saved first. |
 | `get_bookmark(tweet_id)` | Full post, quoted post, author, links, and media with captions. Never document bodies. |
-| `read_document(tweet_id_or_url, query, offset)` | The page or transcript behind a bookmark. With `query`, the best passages inside it. Without, bounded pages with `has_more`. |
+| `read_document(tweet_id_or_url, query, offset, position)` | The page or transcript behind a bookmark. With `query`, the best passages inside it. With `position`, that passage and its neighbours. Otherwise, bounded pages with `has_more`. |
 
 ### Claude Code
 
@@ -230,7 +245,10 @@ expires, capture stops with an error instead of reporting zero bookmarks.
 ```sh
 uv sync
 uv run pytest -q          # offline, about one second
+xbm eval                  # score search against data/eval.tsv
 ```
+
+Each line of `data/eval.tsv` is `query<TAB>tweet_id<TAB>label`.
 
 Tests use synthetic GraphQL fixtures and stub every network call: Modal, Groq,
 and Ollama. `AGENTS.md` holds the design decisions, the measurements behind
