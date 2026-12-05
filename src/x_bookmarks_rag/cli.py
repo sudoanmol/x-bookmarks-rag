@@ -202,9 +202,21 @@ def _sync(
                 console.print(f"[red]{name} failed: {type(exc).__name__}: {exc}[/red]")
             failed.append(name)
     sync_mod.record(sync_finished_at=db.now_iso(), sync_stage="", sync_failed=",".join(failed))
+    if not failed:
+        # A backup problem must never fail an otherwise good sync.
+        try:
+            _backup()
+        except Exception as exc:
+            console.log(f"[red]backup failed: {type(exc).__name__}: {exc}[/red]")
     if failed:
         console.print(f"[red]Failed stages: {', '.join(failed)}[/red]")
         raise typer.Exit(1)
+
+
+def _backup() -> None:
+    from . import backup as backup_mod
+
+    console.log(f"[dim]backup: {backup_mod.run()}[/dim]")
 
 
 @app.command(rich_help_panel="Pipeline stages")

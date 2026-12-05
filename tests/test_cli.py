@@ -39,6 +39,8 @@ def stages(monkeypatch, settings_file, data_dir):
 
     for name in ("capture", "extract", "caption", "transcribe", "translate", "index"):
         monkeypatch.setattr(cli, f"_{name}", stub(name))
+    # The backup step talks to restic; keep it out of the suite.
+    monkeypatch.setattr(cli, "_backup", lambda: None)
     return calls
 
 
@@ -77,6 +79,28 @@ def test_a_failed_stage_does_not_stop_the_index(stages, monkeypatch):
     assert result.exit_code == 1
     assert "caption failed" in result.output
     assert [name for name, _ in stages][-1] == "index"
+
+
+def test_a_backup_failure_does_not_fail_the_sync(stages, monkeypatch):
+    def boom():
+        raise RuntimeError("restic cannot reach the bucket")
+
+    monkeypatch.setattr(cli, "_backup", boom)
+    result = CliRunner().invoke(cli.app, ["sync"])
+    assert result.exit_code == 0, result.output
+    assert "backup failed" in result.output
+
+
+def test_a_failed_sync_does_not_back_up(stages, monkeypatch):
+    ran = []
+
+    def boom():
+        raise RuntimeError("no GPU")
+
+    monkeypatch.setattr(cli, "_caption", boom)
+    monkeypatch.setattr(cli, "_backup", lambda: ran.append(True))
+    CliRunner().invoke(cli.app, ["sync"])
+    assert ran == []
 
 
 def test_the_schedule_is_a_daily_job_that_alerts_on_failure(tmp_path):
