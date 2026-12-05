@@ -380,6 +380,13 @@ Each of these cost real time. Do not rediscover them.
   stage and dropped from the index (vectors too), but stays in the database.
 - **Caption and transcribe never retry failures on their own**; only `--retry`
   does. The usual failure is media deleted at X, which fails again.
+- **Every successful sync backs up `data/`.** `backup.run()` copies the live
+  database with `sqlite3 .backup` to `~/.cache/x-bookmarks/bookmarks.db` (a
+  plain copy of a WAL file can be torn), then runs
+  `~/.local/bin/backup backup --tag x-bookmarks` over that copy,
+  `data/media`, `data/raw` and `data/eval.tsv`. Restic exit 3 means the
+  snapshot was saved. Nothing is pruned, and a backup failure is logged
+  without failing the sync.
 - **Progress is timestamped lines from `console.log`, not spinners.** A spinner
   shows only the latest item and leaves no record of what failed.
 
