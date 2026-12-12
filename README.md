@@ -287,10 +287,19 @@ expires, capture stops with an error instead of reporting zero bookmarks.
 ```sh
 uv sync
 uv run pytest -q          # offline, about two seconds
-xbm eval                  # score search against data/eval.tsv
+xbm eval                  # known-item and graded search scores
+xbm eval --grade          # also grade top-10 results no one has judged yet
 ```
 
-Each line of `data/eval.tsv` is `query<TAB>tweet_id<TAB>label`.
+`xbm eval` reads two test sets from `data/`, both gitignored because they name
+real bookmarks:
+
+- `eval.tsv`, known-item queries: each line is `query<TAB>tweet_id<TAB>label`.
+- `eval_queries.jsonl`, real queries agents sent to `search_bookmarks`, with
+  their filters, scored by nDCG@10 and Recall@25 against the 0/1/2 relevance
+  grades in `judgments.jsonl`. Grades come from headless `claude -p` on the
+  owner's Claude subscription and are cached, so a rerun grades only what is
+  new. `xbm eval --pool` grades each query's whole pool.
 
 Tests use synthetic GraphQL fixtures and stub every model and network call:
 Ollama, MLX, and Modal. `AGENTS.md` holds the design decisions, the measurements behind

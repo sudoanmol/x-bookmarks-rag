@@ -59,7 +59,8 @@ uv run xbm transcribe # MLX Whisper on this Mac (--limit, --retry, --modal)
 uv run xbm translate  # gemma4:e4b in Ollama over foreign chunks
 uv run xbm index      # chunk and embed  (--rebuild, --no-* exclusions)
 uv run xbm search "..."  # hybrid search  (-n, --author, --source)
-uv run xbm eval       # score search against data/eval.tsv
+uv run xbm eval       # known-item (eval.tsv) and graded (eval_queries.jsonl) scores
+uv run xbm eval --grade  # grade unjudged top-10 results with headless claude -p
 uv run xbm schedule   # print a launchd job for a daily sync
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as data/ (--replace)
@@ -113,7 +114,8 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
 | `embed.py` | Ollama calls. Asymmetric prefixes (§6, lesson 13). |
 | `index.py` | Builds `chunks`, `chunk_vec`, `chunk_fts`. Owns the vec0 connection. |
 | `search.py` | Hybrid retrieval with reciprocal rank fusion, snippets, and browsing. |
-| `evaluate.py` | Scores search against the labelled queries in `data/eval.tsv`. |
+| `evaluate.py` | Known-item scores (`data/eval.tsv`) and graded scores of real queries: pooling, nDCG@10, Recall@25. |
+| `judge.py` | Relevance grades 0/1/2 from headless `claude -p --model claude-sonnet-5-5`, which runs on the owner's subscription. |
 | `sync.py` | One sync at a time (a file lock), its recorded outcome, coverage counts, service checks. |
 | `mcp_server.py` | Stdio MCP tools for search, bookmark details, document reading, and sync. |
 | `inspect.py` | The gate report that drives build decisions. |
@@ -199,6 +201,26 @@ none of these separate cleanly:
 | Also the title in BM25 | 0.750 | 0.893 | 0.818 | Dropped: every chunk of a page matches its title, which blurs search inside a page |
 | Also the post text on link chunks | 0.750 | 0.911 | 0.817 | Dropped: link MRR fell to 0.786 |
 | 2,000-character chunks, title slot on | 0.714 | 0.911 | 0.808 | Dropped: 74% more chunks, no gain |
+
+**Search is also scored on real queries, graded.** The known-item set
+favours keyword matches, because each query was written from one passage, and
+it predates 541 of the 1,752 bookmarks. So since 2026-12-11 `xbm eval` also
+scores `data/eval_queries.jsonl`: 50 queries agents really sent to
+`search_bookmarks`, from 61 distinct ones in the Claude Code chats, near
+duplicates removed, filters and limits kept. Each query's pool is the hybrid
+top 30 plus the dense-only and keyword-only top 25 (1,889 pairs; depth 30 for
+all three was 2,206). Every pair was graded 0/1/2 by `claude-sonnet-5-5`
+through `claude -p` and cached in `data/judgments.jsonl`: 1,118 zeros, 498
+ones, 273 twos. Regrading 100 sampled pairs agreed on 89 exactly and on 92 for
+relevant-or-not. One query (an author filter) has nothing relevant and stays
+out of the means.
+
+| Search | nDCG@10 | R@25 | Known-item R@1 | R@5 | MRR |
+| --- | --: | --: | --: | --: | --: |
+| Hybrid, 2026-12-11 | 0.687 | 0.734 | 0.732 | 0.893 | 0.803 |
+
+To find the real queries again:
+`rg -o --no-filename '"name":"mcp__x-bookmarks__search_bookmarks","input":\{[^}]*\}' ~/.claude/projects`.
 
 **A local reranker was not built.** It adds a dependency and latency, and R@5 is
 already about 0.9. R@1 (0.75) is the gap it could address.
@@ -365,6 +387,11 @@ Each of these cost real time. Do not rediscover them.
     similar or under 60% of its length. Against Groq's 47 cached answers this
     took agreement on "English or not" from 18 to 43, with 84% word overlap on
     the real translations.
+35. **A clean headless Claude needs more than `--bare`.** `--bare` reads only
+    `ANTHROPIC_API_KEY`, never the subscription login. `judge.py` and
+    `agent_eval.py` pass `--tools ""` (or only the MCP tools),
+    `--strict-mcp-config`, `--setting-sources ""` and run in an empty temp
+    folder, so no hooks, plugins, or CLAUDE.md reach the run.
 
 ---
 

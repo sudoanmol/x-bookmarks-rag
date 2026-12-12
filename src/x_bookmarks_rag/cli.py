@@ -590,21 +590,52 @@ def schedule(hour: int = typer.Option(3, "--hour", min=0, max=23, help="Hour of 
 
 
 @app.command(name="eval", rich_help_panel="Pipeline stages")
-def eval_() -> None:
-    """Score search against the labelled queries in data/eval.tsv."""
-    path = config.DATA_DIR / "eval.tsv"
-    if not path.exists():
-        console.print(f"[red]No test set at {path}.[/red]")
+def eval_(
+    grade: bool = typer.Option(False, "--grade", help="Grade the top-10 results no one has judged yet."),
+    pool: bool = typer.Option(False, "--pool", help="Grade every unjudged bookmark in each query's pool."),
+) -> None:
+    """Score search: known-item queries (eval.tsv) and graded real queries (eval_queries.jsonl).
+
+    Grading runs headless `claude -p` on the owner's subscription and caches
+    every grade in data/judgments.jsonl.
+    """
+    known = config.DATA_DIR / "eval.tsv"
+    queries_path = config.DATA_DIR / "eval_queries.jsonl"
+    judgments_path = config.DATA_DIR / "judgments.jsonl"
+    if not known.exists() and not queries_path.exists():
+        console.print(f"[red]No test set at {known} or {queries_path}.[/red]")
         raise typer.Exit(1)
     conn = index_mod.connect()
-    results = evaluate_mod.run(conn, evaluate_mod.load(path))
-    conn.close()
-    for label, row in results.items():
+    if known.exists():
+        for label, row in evaluate_mod.run(conn, evaluate_mod.load(known)).items():
+            console.print(
+                f"{label:8} n={row['n']:3}  R@1 {row['r@1']:.3f}  R@5 {row['r@5']:.3f}  MRR {row['mrr']:.3f}",
+                markup=False,
+            )
+    if queries_path.exists():
+        queries = evaluate_mod.load_queries(queries_path)
+        judgments = evaluate_mod.load_judgments(judgments_path)
+        if grade or pool:
+            if pool:
+                candidates = {q.query: evaluate_mod.pool(conn, q) for q in queries}
+            else:
+                scored = evaluate_mod.run_graded(conn, queries, judgments)
+                candidates = {row["query"]: row["unjudged"] for row in scored.per_query}
+            pairs = {
+                query: [t for t in ids if (query, t) not in judgments]
+                for query, ids in candidates.items()
+            }
+            pairs = {query: ids for query, ids in pairs.items() if ids}
+            evaluate_mod.grade_pairs(conn, pairs, judgments_path, log=console.log)
+            judgments = evaluate_mod.load_judgments(judgments_path)
+        result = evaluate_mod.run_graded(conn, queries, judgments)
         console.print(
-            f"{label:8} n={row['n']:3}  R@1 {row['r@1']:.3f}  R@5 {row['r@5']:.3f}  MRR {row['mrr']:.3f}",
+            f"graded   n={result.n:3}  nDCG@10 {result.ndcg:.3f}  R@25 {result.recall:.3f}  "
+            f"unjudged in top 10: {result.unjudged}"
+            + ("  (run xbm eval --grade)" if result.unjudged else ""),
             markup=False,
         )
-
+    conn.close()
 
 if __name__ == "__main__":
     app()

@@ -7,6 +7,8 @@ them exactly as the model card documents.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import ollama
 
 MODEL = "embeddinggemma"
@@ -30,5 +32,7 @@ def embed_documents(texts: list[str], batch: int = 32) -> list[list[float]]:
     return out
 
 
+# The MCP server and the graded eval embed the same query many times.
+@lru_cache(maxsize=256)
 def embed_query(text: str) -> list[float]:
     return ollama.embed(model=MODEL, input=as_query(text))["embeddings"][0]
