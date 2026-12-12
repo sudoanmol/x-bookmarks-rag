@@ -6,6 +6,7 @@ disk, so it can be re-run after any parser fix without scrolling X again.
 
 from __future__ import annotations
 
+import html
 import re
 from datetime import datetime
 from typing import Any, Iterator
@@ -118,6 +119,10 @@ def extract_text(tweet: dict) -> tuple[str, bool]:
     """Return the fullest available text and whether it came from note_tweet.
 
     note_tweet holds long-form posts. legacy.full_text truncates them.
+
+    legacy.full_text is the one text field X serves HTML-escaped (`&amp;`,
+    `&lt;`, `&gt;`); note_tweet, titles, cards, and names arrive plain. Every
+    post and quoted post reads its text here, so this is where it is decoded.
     """
     note = dig(tweet, "note_tweet", "note_tweet_results", "result")
     legacy = tweet.get("legacy") or {}
@@ -127,7 +132,7 @@ def extract_text(tweet: dict) -> tuple[str, bool]:
         entities = note.get("entity_set") or {}
         is_long = True
     else:
-        text = legacy.get("full_text") or ""
+        text = html.unescape(legacy.get("full_text") or "")
         entities = legacy.get("entities") or {}
         is_long = False
 

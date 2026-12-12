@@ -203,3 +203,22 @@ def test_links_are_stored_under_the_document_key():
         ]}},
     }
     assert [link["url"] for link in parse.extract_links(tweet)] == ["https://example.com/a"]
+
+
+@pytest.mark.parametrize(
+    ("escaped", "plain"),
+    [
+        ("Q&amp;A", "Q&A"),
+        ("a &lt;b&gt; c", "a <b> c"),
+        ("x -&gt; y &amp;&amp; z", "x -> y && z"),
+        ("typed &amp;amp; literally", "typed &amp; literally"),
+        ("no entities", "no entities"),
+    ],
+)
+def test_full_text_is_unescaped_but_note_tweet_is_not(escaped, plain):
+    # X escapes legacy.full_text only; note_tweet text arrives plain, so a
+    # literal "&amp;" in a long post is real text and must survive.
+    short = {"legacy": {"full_text": escaped, "entities": {}}}
+    assert parse.extract_text(short) == (plain, False)
+    long = {"legacy": {"full_text": "cut"}, "note_tweet": {"note_tweet_results": {"result": {"text": escaped}}}}
+    assert parse.extract_text(long) == (escaped, True)

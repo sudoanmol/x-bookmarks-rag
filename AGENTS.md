@@ -438,6 +438,11 @@ Each of these cost real time. Do not rediscover them.
     response with `model.model_dump_json()`; whitespace costs nothing, every
     field and null does.
 
+37. **Only `legacy.full_text` is HTML-escaped.** A scan of all 489 raw pages
+    found entities in 842 `full_text` values and a bare `&` in none, while
+    `note_tweet` text, article titles, cards, names, and bios carry bare `&`.
+    `parse.extract_text` decodes `full_text` alone; decoding the rest would
+    corrupt a long post that really says `&amp;`.
 ---
 
 ## 7. The CLI
