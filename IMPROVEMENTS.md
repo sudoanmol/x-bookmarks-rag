@@ -41,7 +41,13 @@ a real local sync passing first. A weekly full walk needs no second job:
 
 ### Thread capture
 
-Not built. It needs the owner's decision.
+**Built, then parked on the `threads-experimental` branch. Do not merge it.**
+Owner, 2026-12-11: "park this in another branch ... we are not gonna merge this
+just yet", until there is a safer way to capture threads. That branch opens
+each candidate post's page with the X session. In a backfill X stopped
+answering after 43 pages in 6 minutes, with no 429. Of those 43, 37 had more
+to the thread. The owner's worry is the account: opening one post after
+another looks like a bot, where walking the bookmarks list does not.
 
 - **The gap is small but real.** 61 of 1,483 bookmarks are the first post of a
   conversation and carry a thread marker (🧵, 👇, "a thread", "1/"). Of 8

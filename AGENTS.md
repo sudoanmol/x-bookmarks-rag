@@ -568,8 +568,10 @@ a way to know that deeper exists.
 
 ## 9. Backlog
 
-`IMPROVEMENTS.md` lists open ideas, including thread capture, which needs the
-owner's decision.
+`IMPROVEMENTS.md` lists open ideas. Thread capture is built but parked on the
+`threads-experimental` branch (owner, 2026-12-11: "we are not gonna merge this
+just yet"): it opens a post page per bookmark, which risks the X account. Do
+not merge it or open post pages with the session without the owner's say.
 
 ---
 
