@@ -384,6 +384,9 @@ def _threads(limit: int | None = None, retry: bool = False) -> None:
     from . import thread as thread_mod
 
     conn = db.connect()
+    changed = thread_mod.rebuild(conn)
+    if changed:
+        console.print(f"[dim]{changed} threads derived again from their saved responses[/dim]")
     jobs = thread_mod.pending(conn, retry_failed=retry)
     if limit:
         jobs = jobs[:limit]
@@ -402,7 +405,7 @@ def _threads(limit: int | None = None, retry: bool = False) -> None:
             mark = "[dim]nothing more[/dim]"
         console.log(f"{done}/{total} {escape(doc.url)} {mark}")
 
-    tally = thread_mod.run(conn, jobs, on_progress=on_progress)
+    tally = thread_mod.run(conn, jobs, on_progress=on_progress, log=console.log)
     conn.close()
     console.print(
         f"[green]{tally['ok']:,} threads[/green] [dim]{tally['nothing_more']:,} with nothing more, "

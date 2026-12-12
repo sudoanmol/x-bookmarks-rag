@@ -11,10 +11,18 @@ X marks `SelfThread` by the saved post's author (the thread itself, and the
 author's later "here's the link" replies). Other people's replies are left
 out: in 9 of 10 threads sampled on 2026-12-11 they were noise.
 
+X's whole response is saved to `data/raw/threads/<tweet_id>.json`, replies
+included, and the document is derived from it. So a change to what is kept
+applies to every thread already fetched (`rebuild`), with no second visit.
+
 A thread is a `documents` row with kind 'thread', keyed by the post URL plus
 `/thread`, so chunking, search, and read_document treat it like any page.
 Links posted inside the thread go to `thread_links`, which extract fetches
 like any other link.
+
+Pacing follows X's own `x-rate-limit-remaining` and `x-rate-limit-reset`
+headers. On 2026-12-11 X stopped answering after 43 posts in 6 minutes
+without ever sending a 429, so two silent pages in a row also end the stage.
 """
 
 from __future__ import annotations
@@ -25,10 +33,11 @@ import random
 import re
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
-from . import parse
+from . import config, parse
 from .extract import MAX_ATTEMPTS, Document, save
 
 # Text that says the post continues: a thread marker, or a pointer below.
@@ -37,11 +46,19 @@ CONTINUES = re.compile(
     re.IGNORECASE,
 )
 
-# Pause between posts. X limits how many post pages one login loads in 15
-# minutes (about 150 for its own API), so a backfill of a few hundred keeps
-# well under that and reads like a person.
+# Pause between posts, so the pages read like a person's.
 DELAY_S = (4.0, 7.0)
 RESPONSE_WAIT_MS = 10_000
+# Requests left in X's window at which to wait for the window to reset, and
+# the longest wait worth making; past that the rest waits for the next sync.
+RESERVE = 3
+MAX_WAIT_S = 16 * 60
+# Silent pages in a row that mean X has stopped serving this session.
+SILENT_TO_STOP = 2
+
+
+def raw_path(tweet_id: str) -> Path:
+    return config.RAW_DIR / "threads" / f"{tweet_id}.json"
 
 
 class RateLimited(RuntimeError):
@@ -58,8 +75,8 @@ class Job:
 def pending(conn: sqlite3.Connection, *, retry_failed: bool = False) -> list[Job]:
     """Bookmarks whose thread may hold more: replies, and posts that say so.
 
-    A fetched thread is never fetched again. A failed one is retried until it
-    runs out of attempts, like extract.
+    A thread with a saved response is never fetched again. A failed one is
+    retried until it runs out of attempts, like extract.
     """
     done = {
         row["url"]: -1 if not row["error"] else row["attempts"]
@@ -79,8 +96,10 @@ def pending(conn: sqlite3.Connection, *, retry_failed: bool = False) -> list[Job
             continue
         page = f"https://x.com/{row['screen_name']}/status/{row['tweet_id']}"
         url = f"{page}/thread"
-        attempts = done.get(url)
-        if attempts is None or (attempts >= 0 and (retry_failed or attempts < MAX_ATTEMPTS)):
+        if raw_path(row["tweet_id"]).exists():
+            continue
+        attempts = done.get(url, -1)
+        if attempts < 0 or retry_failed or attempts < MAX_ATTEMPTS:
             jobs.append(Job(url, page, row["tweet_id"]))
     return jobs
 
@@ -182,12 +201,55 @@ def save_links(conn: sqlite3.Connection, tweet_id: str, urls: list[str]) -> None
 # --------------------------------------------------------------------------
 
 
-def fetch(page, job: Job) -> tuple[Document, list[str]]:
+def derive(job: Job, payload: dict) -> tuple[Document, list[str]]:
+    """The document and thread links for one saved response."""
+    found = posts(payload, job.tweet_id)
+    if not found:
+        return Document(url=job.url, kind="thread", tweet_id=job.tweet_id, error="post not in the response"), []
+    return to_document(job, found), thread_links(found)
+
+
+def rebuild(conn: sqlite3.Connection) -> int:
+    """Derive every thread again from its saved response. Returns how many changed."""
+    changed = 0
+    for row in conn.execute(
+        "SELECT b.tweet_id, a.screen_name FROM bookmarks b JOIN authors a USING(author_id) "
+        "WHERE b.removed_at IS NULL"
+    ).fetchall():
+        path = raw_path(row["tweet_id"])
+        if not path.exists():
+            continue
+        page = f"https://x.com/{row['screen_name']}/status/{row['tweet_id']}"
+        doc, links = derive(Job(f"{page}/thread", page, row["tweet_id"]), json.loads(path.read_text()))
+        old = conn.execute(
+            "SELECT title, body, word_count, error FROM documents WHERE url = ?", (doc.url,)
+        ).fetchone()
+        if old and tuple(old) == (doc.title, doc.body, doc.word_count, doc.error):
+            continue
+        save(conn, doc)
+        save_links(conn, row["tweet_id"], links if not doc.error else [])
+        changed += 1
+    return changed
+
+
+@dataclass
+class Fetched:
+    doc: Document
+    links: list[str]
+    silent: bool = False  # X sent no TweetDetail at all
+    remaining: int | None = None  # requests left in X's window
+    reset: float | None = None  # when the window resets, epoch seconds
+
+
+def fetch(page, job: Job) -> Fetched:
     responses: list = []
 
     def handler(response) -> None:
         if "/i/api/graphql/" in response.url and response.url.split("?")[0].endswith("/TweetDetail"):
             responses.append(response)
+
+    def failed(error: str, **extra) -> Fetched:
+        return Fetched(Document(url=job.url, kind="thread", tweet_id=job.tweet_id, error=error), [], **extra)
 
     page.on("response", handler)
     try:
@@ -197,42 +259,76 @@ def fetch(page, job: Job) -> tuple[Document, list[str]]:
             page.wait_for_timeout(250)
             waited += 250
         if not responses:
-            return Document(url=job.url, kind="thread", tweet_id=job.tweet_id, error="no TweetDetail response"), []
-        if responses[0].status == 429:
+            return failed("no TweetDetail response", silent=True)
+        response = responses[0]
+        headers = response.headers
+        limits = {
+            "remaining": int(headers["x-rate-limit-remaining"]) if "x-rate-limit-remaining" in headers else None,
+            "reset": float(headers["x-rate-limit-reset"]) if "x-rate-limit-reset" in headers else None,
+        }
+        if response.status == 429:
             raise RateLimited("X rate-limited post pages; the rest waits for the next sync")
-        found = posts(json.loads(responses[0].text()), job.tweet_id)
-        if not found:
-            return Document(url=job.url, kind="thread", tweet_id=job.tweet_id, error="post not in the response"), []
-        return to_document(job, found), thread_links(found)
+        if response.status != 200:
+            return failed(f"TweetDetail answered {response.status}", **limits)
+        text = response.text()
+        path = raw_path(job.tweet_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        doc, links = derive(job, json.loads(text))
+        return Fetched(doc, links, **limits)
     except RateLimited:
         raise
     except Exception as exc:
-        return Document(url=job.url, kind="thread", tweet_id=job.tweet_id, error=str(exc).splitlines()[0][:200]), []
+        return failed(str(exc).splitlines()[0][:200])
     finally:
         page.remove_listener("response", handler)
 
 
-def run(conn: sqlite3.Connection, jobs: list[Job], *, on_progress=None) -> dict[str, int]:
+def pause(fetched: Fetched, log: Callable[[str], None] | None = None) -> None:
+    """Wait before the next post: a person's pause, or X's window reset when it is nearly spent."""
+    if fetched.remaining is not None and fetched.remaining <= RESERVE and fetched.reset:
+        wait = fetched.reset - time.time() + 5
+        if wait > MAX_WAIT_S:
+            raise RateLimited(f"X's window resets in {wait / 60:.0f} min; the rest waits for the next sync")
+        if wait > 0:
+            if log:
+                log(f"{fetched.remaining} requests left in X's window; waiting {wait / 60:.1f} min for it to reset")
+            time.sleep(wait)
+            return
+    time.sleep(random.uniform(*DELAY_S))
+
+
+def run(
+    conn: sqlite3.Connection,
+    jobs: list[Job],
+    *,
+    on_progress=None,
+    log: Callable[[str], None] | None = None,
+) -> dict[str, int]:
     from playwright.sync_api import sync_playwright
 
-    from . import config
-
     tally = {"ok": 0, "nothing_more": 0, "failed": 0}
+    silent = 0
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         try:
             context = browser.new_context(storage_state=str(config.STATE_PATH))
             page = context.new_page()
             for done, job in enumerate(jobs, 1):
-                doc, links = fetch(page, job)
-                save(conn, doc)
-                if not doc.error:
-                    save_links(conn, job.tweet_id, links)
+                fetched = fetch(page, job)
+                silent = silent + 1 if fetched.silent else 0
+                if silent >= SILENT_TO_STOP:
+                    # Not a fact about this post, so it costs no attempt.
+                    raise RateLimited("X stopped answering post pages; the rest waits for the next sync")
+                save(conn, fetched.doc)
+                if not fetched.doc.error:
+                    save_links(conn, job.tweet_id, fetched.links)
+                doc = fetched.doc
                 tally["failed" if doc.error else "ok" if doc.word_count else "nothing_more"] += 1
                 if on_progress:
-                    on_progress(done, len(jobs), doc, len(links))
+                    on_progress(done, len(jobs), doc, len(fetched.links))
                 if done < len(jobs):
-                    time.sleep(random.uniform(*DELAY_S))
+                    pause(fetched, log)
         finally:
             browser.close()
     return tally

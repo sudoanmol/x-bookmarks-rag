@@ -69,7 +69,7 @@ uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as data/ (--replace)
 uv run xbm threads    # the rest of each thread, with the X session (--limit, --retry)
 
-uv run pytest -q      # 206 tests, all offline, ~2s
+uv run pytest -q      # 210 tests, all offline, ~2s
 ```
 
 Ollama must be running, with `embeddinggemma` and `gemma4:e4b` pulled.
@@ -464,6 +464,12 @@ Each of these cost real time. Do not rediscover them.
     `bookmark_documents` gained `thread_links` on 2026-12-11, the live
     database got `DROP VIEW bookmark_documents` once by hand; the next
     connection recreated it.
+38. **X throttles post pages without a 429.** On 2026-12-11 a thread backfill
+    loaded 43 post pages in 6 minutes (one at a time, 4 to 7 s apart), then
+    every page came back with no `TweetDetail` call at all. `thread.run` now
+    stops after two silent pages and paces by X's `x-rate-limit-*` headers.
+    The owner paused thread capture after this (`exclude = ["thread"]` in
+    config.toml) to protect the account; ask before turning it back on.
 
 ---
 
@@ -605,7 +611,7 @@ owner's decision.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 206 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 210 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

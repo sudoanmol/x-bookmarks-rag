@@ -126,10 +126,89 @@ def test_pending_picks_replies_and_posts_that_continue(workspace):
     assert thread.pending(workspace)[0].url.endswith("/thread")
 
 
-def test_a_fetched_thread_is_not_fetched_again(workspace):
+def test_a_thread_with_a_saved_response_is_not_fetched_again(workspace):
     job = next(j for j in thread.pending(workspace) if j.tweet_id == "1002")
+    # A document alone is not enough: it may predate saved responses.
     extract.save(workspace, extract.Document(url=job.url, kind="thread", tweet_id="1002"))
+    assert {j.tweet_id for j in thread.pending(workspace)} == {"1001", "1002"}
+    thread.raw_path("1002").parent.mkdir(parents=True)
+    thread.raw_path("1002").write_text("{}")
     assert {j.tweet_id for j in thread.pending(workspace)} == {"1001"}
+
+
+def test_a_failed_thread_is_retried_until_it_runs_out_of_attempts(workspace):
+    job = next(j for j in thread.pending(workspace) if j.tweet_id == "1002")
+    failed = extract.Document(url=job.url, kind="thread", tweet_id="1002", error="no TweetDetail response")
+    for _ in range(extract.MAX_ATTEMPTS):
+        assert "1002" in {j.tweet_id for j in thread.pending(workspace)}
+        extract.save(workspace, failed)
+    assert "1002" not in {j.tweet_id for j in thread.pending(workspace)}
+    assert "1002" in {j.tweet_id for j in thread.pending(workspace, retry_failed=True)}
+
+
+def test_rebuild_derives_threads_from_saved_responses(workspace, monkeypatch):
+    thread.raw_path("1002").parent.mkdir(parents=True)
+    thread.raw_path("1002").write_text(json.dumps(tweet_detail(focal="1002", above=False)))
+    assert thread.rebuild(workspace) == 1
+    body = workspace.execute("SELECT body FROM documents WHERE tweet_id = '1002' AND kind = 'thread'").fetchone()[0]
+    assert "The repo:" in body
+    assert thread.rebuild(workspace) == 0  # nothing changed, nothing written
+
+    # A change to what is kept reaches threads fetched before it.
+    monkeypatch.setattr(thread, "to_document", lambda job, found: extract.Document(
+        url=job.url, kind="thread", tweet_id=job.tweet_id, body="changed", word_count=1))
+    assert thread.rebuild(workspace) == 1
+
+
+def test_pause_waits_for_x_window_when_it_is_nearly_spent(monkeypatch):
+    slept = []
+    monkeypatch.setattr(thread.time, "sleep", slept.append)
+    monkeypatch.setattr(thread.time, "time", lambda: 1000.0)
+    doc = extract.Document(url="u", kind="thread")
+
+    thread.pause(thread.Fetched(doc, [], remaining=50, reset=1600.0))
+    assert thread.DELAY_S[0] <= slept[-1] <= thread.DELAY_S[1]
+
+    thread.pause(thread.Fetched(doc, [], remaining=thread.RESERVE, reset=1600.0))
+    assert slept[-1] == 605.0
+
+    with pytest.raises(thread.RateLimited):
+        thread.pause(thread.Fetched(doc, [], remaining=0, reset=1000.0 + thread.MAX_WAIT_S + 60))
+
+
+def test_two_silent_pages_stop_the_run_without_costing_attempts(workspace, monkeypatch):
+    import playwright.sync_api
+
+    class Fake:  # stands in for Playwright: every attribute and call returns itself
+        def __getattr__(self, name):
+            return self
+
+        def __call__(self, *args, **kwargs):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(playwright.sync_api, "sync_playwright", Fake)
+    monkeypatch.setattr(thread.time, "sleep", lambda s: None)
+    fetched = []
+
+    def silent(page, job):
+        fetched.append(job.tweet_id)
+        return thread.Fetched(extract.Document(url=job.url, kind="thread", tweet_id=job.tweet_id,
+                                               error="no TweetDetail response"), [], silent=True)
+
+    monkeypatch.setattr(thread, "fetch", silent)
+    jobs = thread.pending(workspace)
+    with pytest.raises(thread.RateLimited):
+        thread.run(workspace, jobs)
+    assert fetched == [j.tweet_id for j in jobs[:2]]
+    # The first silent page is recorded; the second, which stopped the run, is not.
+    errors = workspace.execute("SELECT count(*) FROM documents WHERE kind = 'thread'").fetchone()[0]
+    assert errors == 1
 
 
 def test_a_thread_is_indexed_and_its_links_are_extracted(workspace):
