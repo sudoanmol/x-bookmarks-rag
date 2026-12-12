@@ -25,9 +25,10 @@ BUNDLE = Path(__file__).parent / "vendor" / "defuddle.bundle.js"
 # Below this, an extraction is treated as failed rather than stored as content.
 THIN_WORDS = 60
 
-# The documents worth serving. A short clip's transcript is real content at
-# any length, so the floor applies to pages only.
-READABLE_SQL = f"(d.word_count >= {THIN_WORDS} OR (d.kind = 'video' AND d.word_count > 0))"
+# The documents worth serving. A short clip's transcript, or a thread whose
+# only addition is "repo: <link>", is real content at any length, so the floor
+# applies to pages only.
+READABLE_SQL = f"(d.word_count >= {THIN_WORDS} OR (d.kind IN ('video', 'thread') AND d.word_count > 0))"
 
 
 # Defuddle runs against `document`, so the page must already be rendered.
@@ -267,7 +268,8 @@ SELECT b.tweet_id, a.screen_name AS handle
 
 LINK_SQL = """
 SELECT DISTINCT l.url
-  FROM links l JOIN bookmarks b ON b.tweet_id = l.tweet_id
+  FROM (SELECT tweet_id, url FROM links UNION SELECT tweet_id, url FROM thread_links) l
+  JOIN bookmarks b ON b.tweet_id = l.tweet_id
  WHERE b.removed_at IS NULL
 """
 

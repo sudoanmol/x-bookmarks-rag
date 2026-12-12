@@ -20,12 +20,13 @@ PAGE_CHARS = 12_000
 PASSAGE_LIMIT = 5
 LIST_TEXT_CHARS = 280
 
-Source = Literal["post", "quote", "article", "link", "image", "video"]
+Source = Literal["post", "quote", "article", "link", "image", "video", "thread"]
 SOURCES = (
     "post: the bookmarked post's own text. quote: the post it quotes. "
     "article: an X Article (long-form post). link: a page the post links to, "
     "extracted in full. image: a photo's OCR text and description. "
-    "video: a video's spoken words, with [m:ss] timestamps."
+    "video: a video's spoken words, with [m:ss] timestamps. "
+    "thread: the posts around a bookmarked post: the post it replies to, and the author's own thread below it."
 )
 SearchLimit = Annotated[int, Field(ge=1, le=50, description="Maximum number of bookmarks to return.")]
 SavedAfter = Annotated[
@@ -176,19 +177,20 @@ server = MCPServer(
     ),
     instructions=(
         "The corpus is the owner's X bookmarks. Beyond post text it holds the full text of "
-        "linked pages and X Articles, OCR text and descriptions of photos, and timestamped "
-        "transcripts of videos. Foreign text is indexed in English; best_source_text and "
+        "linked pages and X Articles, OCR text and descriptions of photos, timestamped "
+        "transcripts of videos, and the rest of the thread around posts that reply or point "
+        "below. Foreign text is indexed in English; best_source_text and "
         "source_text hold the original.\n"
         "1. search_bookmarks finds bookmarks. It returns one snippet per bookmark, cut from "
         "the passage that matched best, and says whether it matched by keyword, meaning, or "
         "both. Filter by author, source, post date (after, before), or saved_after.\n"
         "2. list_bookmarks browses without a query, newest saved first, with the same filters.\n"
-        "Each hit carries the post text (trimmed) and the title of the page, article, or video "
+        "Each hit carries the post text (trimmed) and the title of the page, article, video, or thread "
         "its snippet came from, which is often enough to know what the bookmark is.\n"
         "3. get_bookmark returns the full post, quoted post, links, media with captions, and the "
         "documents read_document can read. Pass every ID you need in one call.\n"
-        "4. read_document reads the page or transcript behind a bookmark. For a hit from an "
-        "article, link, or video, pass best_ref and best_position to read that whole passage "
+        "4. read_document reads the page, transcript, or thread behind a bookmark. For a hit "
+        "from an article, link, video, or thread, pass best_ref and best_position to read that whole passage "
         "and its neighbours; for a post, quote, or image hit, get_bookmark has the full text. "
         "A hit whose chunk_count is above 1 or whose word_count is large "
         "holds more: call it with a query to get the best passages inside, or page through "
@@ -487,7 +489,7 @@ def read_document(
                 for row in conn.execute(
                     f"""
                     SELECT MIN(id) AS id FROM chunks
-                    WHERE ref IN ({placeholders}) AND source IN ('article', 'link', 'video')
+                    WHERE ref IN ({placeholders}) AND source IN ('article', 'link', 'video', 'thread')
                     GROUP BY ref, position
                     """,
                     sorted(urls),

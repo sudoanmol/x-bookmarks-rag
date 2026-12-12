@@ -39,8 +39,10 @@ outside the repo on purpose.
 
 - Never copy it into the repo.
 - Never print its contents.
-- Only X Article pages may use it. Every external page gets a browser context
-  with **no** storage state, so a third-party site never sees the login.
+- Only X pages may use it: X Article pages (extract) and post pages (thread
+  capture, which the owner picked on 2026-12-11: "Capture at sync"). Every
+  external page gets a browser context with **no** storage state, so a
+  third-party site never sees the login.
 
 ---
 
@@ -65,8 +67,9 @@ uv run xbm agent-eval --runs 2  # real tasks through headless Claude Code (--his
 uv run xbm schedule   # print a launchd job for a daily sync
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as data/ (--replace)
+uv run xbm threads    # the rest of each thread, with the X session (--limit, --retry)
 
-uv run pytest -q      # 189 tests, all offline, ~2s
+uv run pytest -q      # 206 tests, all offline, ~2s
 ```
 
 Ollama must be running, with `embeddinggemma` and `gemma4:e4b` pulled.
@@ -108,6 +111,7 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
 | `normalize.py` | Rebuilds the DB from raw pages. |
 | `db.py` | Schema and idempotent upserts. Owns **all** tables. |
 | `extract.py` | Renders pages and pulls readable text with Defuddle. |
+| `thread.py` | Opens post pages with the X session and keeps the posts above a saved post and its author's thread below it. Writes `documents` rows and `thread_links`. |
 | `caption.py` | Captions photos in Ollama, or in a Modal app (vLLM on one H100). |
 | `transcribe.py` | Whisper through MLX behind a voice detector, or a Modal app (faster-whisper on up to 8 L4s). Writes `documents` rows. |
 | `translate.py` | Picks foreign chunks, translates them in Ollama, caches by text hash. |
@@ -141,8 +145,9 @@ All tables live in `db.py`. `data/bookmarks.db`, WAL mode, `busy_timeout=30000`.
 | `bookmarks` | `tweet_id` PK, `sort_index`, `text`, `is_long`, `lang`, `quoted_text`, `article_id`, `article_title`, `article_preview`, `removed_at`. |
 | `media` | `media_key` PK, `kind` (photo/video/animated_gif), `url`, `alt_text`, `duration_ms`, `bitrate`, **`small_url`/`small_bitrate`**. |
 | `links` | `(tweet_id, url)` PK, `domain`, `title`, `description`, `from_card`. |
-| `documents` | `url` PK, `kind` (x_article/link/video), `tweet_id` (NULL for links), `title`, `body` (**HTML**), `word_count`, `attempts`, `error`. |
-| `bookmark_documents` | View: which documents each bookmark has. A linked page belongs to **every** bookmark that links it, through `links`. Read documents through this, never `documents.tweet_id`. |
+| `thread_links` | `(tweet_id, url)` PK: pages linked inside a bookmark's thread. Separate from `links`, which `normalize` replaces from raw pages. |
+| `documents` | `url` PK, `kind` (x_article/link/video/thread), `tweet_id` (NULL for links), `title`, `body` (**HTML**), `word_count`, `attempts`, `error`. |
+| `bookmark_documents` | View: which documents each bookmark has. A linked page belongs to **every** bookmark that links it, through `links` and `thread_links`. Read documents through this, never `documents.tweet_id`. |
 | `captions` | `media_key` PK, `text`, `model`, `attempts`, `error`. No FK to `media`: `replace_media` deletes and reinserts on every normalize. |
 | `translations` | `hash` PK (of the original chunk text), `source_text`, `text` (NULL = already English), `model`. |
 | `chunks` | `id`, `tweet_id`, `source` (post/quote/article/link/image/video), `ref`, `position`, `title`, `text`, `source_text`, `lang`, `hash`. |
@@ -270,6 +275,22 @@ reranker that understands short social posts, not web passages.
 whisper"). Parakeet and Cohere Transcribe 2 score better on public tests, but
 only 175 clips here hold speech, and the 8 video eval queries cannot show a
 gain. Parakeet Unified is also English-only and has no Python MLX loader.
+
+**Threads are captured at sync, the author's posts only** (owner's pick,
+2026-12-11). Of 1,752 bookmarks, 140 are replies (the post they answer was
+missing), 46 open a thread and 70 point to a link "below" with none in the
+post. In 10 threads read by hand, the author's other posts held the substance
+(the whole story, the prompt, the repo link) and other people's replies were
+noise in 9. `thread.pending` picks replies (`conversation_id != tweet_id`)
+and posts matching `CONTINUES`: 277 then. Each post page is opened with the X
+session, one at a time, 4 to 7 s apart; a 429 stops the run. X's own
+`TweetDetail` response gives the posts above the saved one as items before
+it, and the author's thread as `tweetDisplayType: SelfThread`; other replies
+are `Tweet`. A thread is a `documents` row (kind `thread`, keyed by the post
+URL plus `/thread`, one `<p>` per post); one that adds nothing is stored with
+`word_count = 0`, done and never served. `READABLE_SQL` exempts threads from
+the 60-word floor: "repo: <link>" is the point. Unmarked threads are missed,
+and photos inside a thread are not captioned.
 
 **YouTube speech is not captured.** yt-dlp got HTTP 429 fetching captions on the
 first request, so a fix needs more than a caption fetch.
@@ -437,6 +458,12 @@ Each of these cost real time. Do not rediscover them.
     compact JSON, not the indented text block the SDK also sends. Measure a
     response with `model.model_dump_json()`; whitespace costs nothing, every
     field and null does.
+37. **Changing a view needs one `DROP VIEW` on each existing database.**
+    `CREATE VIEW IF NOT EXISTS` keeps the old definition, and a `DROP VIEW` in
+    the schema breaks concurrent connections (lesson 27). When
+    `bookmark_documents` gained `thread_links` on 2026-12-11, the live
+    database got `DROP VIEW bookmark_documents` once by hand; the next
+    connection recreated it.
 
 ---
 
@@ -477,6 +504,9 @@ Each of these cost real time. Do not rediscover them.
   the real R2 snapshot: every count matched and search returned the same hits.
   Several machines share one copy by reaching one host's `xbm-mcp` (an MCP
   gateway, or `ssh <host> xbm-mcp`), not by syncing backups between them.
+- **Threads run right after capture**, before extract, so the pages linked
+  inside a thread are fetched in the same sync. `--no-threads` or
+  `exclude = ["thread"]` turns it off.
 - **Progress is timestamped lines from `console.log`, not spinners.** A spinner
   shows only the latest item and leaves no record of what failed.
 
@@ -575,7 +605,7 @@ owner's decision.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 189 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 206 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

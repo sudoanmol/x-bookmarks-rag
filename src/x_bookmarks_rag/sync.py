@@ -159,8 +159,10 @@ def coverage(conn: sqlite3.Connection) -> dict[str, int]:
     live = "JOIN bookmarks b USING(tweet_id) WHERE b.removed_at IS NULL"
     return {
         "bookmarks": count("SELECT COUNT(*) FROM bookmarks WHERE removed_at IS NULL"),
-        "pages": count(f"SELECT COUNT(*) FROM documents d WHERE kind != 'video' AND {READABLE_SQL}"),
-        "failed_pages": count("SELECT COUNT(*) FROM documents WHERE kind != 'video' AND error IS NOT NULL"),
+        "pages": count(f"SELECT COUNT(*) FROM documents d WHERE kind IN ('link', 'x_article') AND {READABLE_SQL}"),
+        "failed_pages": count("SELECT COUNT(*) FROM documents WHERE kind IN ('link', 'x_article') AND error IS NOT NULL"),
+        "threads": count("SELECT COUNT(*) FROM documents WHERE kind = 'thread' AND word_count > 0"),
+        "threads_checked": count("SELECT COUNT(*) FROM documents WHERE kind = 'thread' AND error IS NULL"),
         "photos": count(f"SELECT COUNT(*) FROM media m {live} AND m.kind = 'photo'"),
         "captioned": count("SELECT COUNT(*) FROM captions WHERE error IS NULL AND text != ''"),
         "videos": count(f"SELECT COUNT(*) FROM media m {live} AND m.kind = 'video'"),

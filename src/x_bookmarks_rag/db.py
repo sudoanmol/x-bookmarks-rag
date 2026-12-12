@@ -119,12 +119,22 @@ CREATE INDEX IF NOT EXISTS idx_documents_depth ON documents(depth);
 
 DROP TABLE IF EXISTS enrichment;
 
--- Which documents each bookmark has. Articles and transcripts belong to one
--- post; a linked page belongs to every post that links to it.
+-- Pages linked from the rest of a bookmarked post's thread ("link in the
+-- replies"). Separate from links, which normalize replaces from raw pages.
+CREATE TABLE IF NOT EXISTS thread_links (
+    tweet_id TEXT NOT NULL,
+    url      TEXT NOT NULL,
+    PRIMARY KEY (tweet_id, url)
+);
+
+-- Which documents each bookmark has. Articles, transcripts, and threads belong
+-- to one post; a linked page belongs to every post that links to it.
 CREATE VIEW IF NOT EXISTS bookmark_documents AS
     SELECT tweet_id, url FROM documents WHERE kind != 'link'
     UNION
-    SELECT tweet_id, url FROM links;
+    SELECT tweet_id, url FROM links
+    UNION
+    SELECT tweet_id, url FROM thread_links;
 
 CREATE TABLE IF NOT EXISTS captions (
     media_key  TEXT PRIMARY KEY,

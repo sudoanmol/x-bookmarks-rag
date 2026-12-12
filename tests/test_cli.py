@@ -39,7 +39,7 @@ def stages(monkeypatch, settings_file, data_dir):
             calls.append((name, kwargs))
         return run
 
-    for name in ("capture", "extract", "caption", "transcribe", "translate", "index"):
+    for name in ("capture", "threads", "extract", "caption", "transcribe", "translate", "index"):
         monkeypatch.setattr(cli, f"_{name}", stub(name))
     # The backup step talks to restic; keep it out of the suite.
     monkeypatch.setattr(cli, "_backup", lambda: None)
@@ -60,7 +60,7 @@ def test_sync_runs_every_stage_in_order(stages):
     result = CliRunner().invoke(cli.app, ["sync"])
     assert result.exit_code == 0, result.output
     assert [name for name, _ in stages] == [
-        "capture", "extract", "caption", "transcribe", "translate", "index"
+        "capture", "threads", "extract", "caption", "transcribe", "translate", "index"
     ]
 
 
@@ -68,7 +68,7 @@ def test_config_and_flags_both_exclude(stages, settings_file):
     settings_file.write_text('exclude = ["video"]\n')
     result = CliRunner().invoke(cli.app, ["sync", "--no-images", "--no-translate"])
     assert result.exit_code == 0, result.output
-    assert [name for name, _ in stages] == ["capture", "extract", "index"]
+    assert [name for name, _ in stages] == ["capture", "threads", "extract", "index"]
     assert stages[-1][1] == {"exclude": frozenset({"video", "image"}), "translated": False}
 
 

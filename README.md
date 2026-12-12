@@ -10,6 +10,10 @@ This tool captures all of it and makes it searchable:
 - **Posts and quoted posts**, captured from your own logged-in browser.
 - **Linked pages and X Articles**, rendered in a real browser and reduced to
   readable text.
+- **The rest of a thread.** When a saved post opens a thread ("🧵", "1/"),
+  points below ("link in the replies"), or is itself a reply, the author's
+  other posts and the post it answers are captured too, and so are the pages
+  they link. Other people's replies are left out.
 - **Photos**, captioned and OCR'd by a vision model, so text inside a
   screenshot is searchable.
 - **Videos**, transcribed with timestamps, so a passage at 1:58:09 of a
@@ -38,11 +42,14 @@ flowchart TD
     X["x.com/i/bookmarks<br/>(your browser session)"] -->|"capture: GraphQL responses"| RAW[("data/raw/<br/>raw JSON pages")]
     RAW -->|normalize| DB[("SQLite<br/>bookmarks · authors · media · links")]
 
+    DB -->|"threads<br/>post pages, your session"| THR[("documents<br/>the rest of each thread")]
+    THR -->|"links in the thread"| DOCS
     DB -->|"extract<br/>Playwright + Defuddle"| DOCS[("documents<br/>pages · X Articles")]
     DB -->|"caption<br/>gemma4 via Ollama"| CAP[("captions<br/>photo text + description")]
     DB -->|"transcribe<br/>Whisper via MLX"| VID[("documents<br/>timestamped transcripts")]
 
     DOCS --> CHUNK["chunk"]
+    THR --> CHUNK
     CAP --> CHUNK
     VID --> CHUNK
     DB --> CHUNK
@@ -63,7 +70,7 @@ Every stage runs on your machine, and none needs an API key.
 
 | Stage | Runs on |
 | --- | --- |
-| capture, normalize, extract | Playwright |
+| capture, threads, normalize, extract | Playwright |
 | caption, translate | `gemma4:e4b` in Ollama |
 | transcribe | Whisper `large-v3-turbo` through MLX |
 | embed, index, search | `embeddinggemma` in Ollama |
@@ -182,6 +189,7 @@ xbm index --no-links
 | `--no-images` | photo captions and OCR |
 | `--no-videos` | video transcripts |
 | `--no-quotes` | quoted posts |
+| `--no-threads` | the rest of each thread, and the pages it links |
 | `--no-translate` | translation; foreign text is indexed as written |
 
 Leaving something out removes it from the index but keeps it in the database.

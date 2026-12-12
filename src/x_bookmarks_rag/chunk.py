@@ -159,15 +159,15 @@ def is_number_table(line: str) -> bool:
 
 
 def chunks_for_documents(rows: list[sqlite3.Row]) -> list[Chunk]:
-    """Chunk the full text behind articles and links."""
+    """Chunk the full text behind articles, links, transcripts, and threads."""
     out: list[Chunk] = []
     for row in rows:
         body = to_text(row["body"])
         if not body:
             continue
 
-        if row["kind"] in ("x_article", "video"):
-            source = "article" if row["kind"] == "x_article" else "video"
+        if row["kind"] in ("x_article", "video", "thread"):
+            source = {"x_article": "article", "video": "video", "thread": "thread"}[row["kind"]]
             label = f"@{row['screen_name']}" if row["screen_name"] else "@unknown"
         else:
             source = "link"

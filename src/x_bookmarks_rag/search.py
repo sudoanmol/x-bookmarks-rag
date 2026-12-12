@@ -303,7 +303,7 @@ def search(
             best_chunk=row["chunk_text"],
             best_source_text=row["source_text"],
             best_ref=row["ref"],
-            title=row["title"] if row["source"] in ("article", "link", "video") else None,
+            title=row["title"] if row["source"] in ("article", "link", "video", "thread") else None,
             lang=row["lang"],
             media=row["media"],
             best_position=row["position"],
