@@ -67,7 +67,7 @@ uv run xbm schedule   # print a launchd job for a daily sync
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as data/ (--replace)
 
-uv run pytest -q      # 209 tests, all offline, ~2s
+uv run pytest -q      # 214 tests, all offline, ~2s
 ```
 
 Ollama must be running, with `embeddinggemma` and `gemma4:e4b` pulled.
@@ -112,7 +112,7 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
 | `caption.py` | Captions photos in Ollama, or in a Modal app (vLLM on one H100). |
 | `transcribe.py` | Whisper through MLX behind a voice detector, or a Modal app (faster-whisper on up to 8 L4s). Writes `documents` rows. |
 | `translate.py` | Picks foreign chunks, translates them in Ollama, caches by text hash. |
-| `replies.py` | Fetches the post each bookmarked reply answers from X's public embed endpoint, with no cookies. Saves X's answer to `data/raw/replies/`. |
+| `replies.py` | Fetches the post each bookmarked reply answers from X's public embed endpoint, and a long one's full text from FxTwitter, with no cookies. Saves both answers to `data/raw/replies/`. |
 | `chunk.py` | Turns rows, documents, and captions into embeddable pieces. |
 | `embed.py` | Ollama calls. Asymmetric prefixes (§6, lesson 13). |
 | `index.py` | Builds `chunks`, `chunk_vec`, `chunk_fts`. Owns the vec0 connection. |
@@ -281,11 +281,15 @@ gain. Parakeet Unified is also English-only and has no Python MLX loader.
 from X's public embed endpoint (`cdn.syndication.twimg.com/tweet-result`),
 which sends no cookies, so the account is never at risk. The first run took
 140 requests at 1 to 2 s with no refusal: 139 parents, 1 deleted. The
-endpoint cuts a long post to about 275 characters (25 of 138 parents) and
-returns no replies, so the thread below a post still needs the parked
-branch. Indexed as source `reply_to`: known-item R@1 0.732 to 0.714 (one
-link query swapped with a near duplicate, inside the noise), graded nDCG@10
-0.686 to 0.685, and a query about the parent's words finds the reply first.
+endpoint cuts a long post to about 275 characters (25 of 138 parents), and
+oEmbed cuts it too, so a long parent's full text comes from FxTwitter
+(`api.fxtwitter.com`, open source, no login; owner said "go" on 2026-12-11
+knowing it sees the public post IDs asked for). Those 25 went from 7,193 to
+21,435 characters. Neither returns replies, so the thread below a post still
+needs the parked branch. Indexed as source `reply_to`: known-item R@1 0.732
+to 0.714 (one link query swapped with a near duplicate, inside the noise),
+graded nDCG@10 0.686 to 0.685, and a query about the parent's words finds
+the reply first.
 
 **YouTube speech is not captured.** yt-dlp got HTTP 429 fetching captions on the
 first request, so a fix needs more than a caption fetch.
@@ -605,7 +609,7 @@ not merge it or open post pages with the session without the owner's say.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 209 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 214 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

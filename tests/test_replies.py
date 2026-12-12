@@ -157,3 +157,41 @@ def test_every_request_carries_a_token(workspace):
     replies.run(workspace, replies.pending(workspace), client=client(handler))
     assert sent[0]["id"] == "900" and sent[0]["token"]
     assert "0" not in replies.token("2125587951979553025") and "." not in replies.token("2125587951979553025")
+
+
+def test_a_long_parent_gets_its_full_text_from_fxtwitter(workspace):
+    cut = {**answer("The first 275 characters of a long post"), "note_tweet": {"id": "x"}}
+    full = {"code": 200, "tweet": {"text": "The first 275 characters of a long post, and the rest of it."}}
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.host)
+        if request.url.host == "api.fxtwitter.com":
+            return httpx.Response(200, json=full)
+        return httpx.Response(200, json=cut)
+
+    replies.run(workspace, replies.pending(workspace), client=client(handler))
+    assert asked == ["cdn.syndication.twimg.com", "api.fxtwitter.com"]
+    text = workspace.execute("SELECT text FROM replies WHERE tweet_id = '1001'").fetchone()[0]
+    assert text.endswith("and the rest of it.")
+    assert replies.pending(workspace) == []
+
+
+def test_a_failed_full_text_keeps_the_cut_text_and_asks_again_next_time(workspace):
+    cut = {**answer("The cut text"), "note_tweet": {"id": "x"}}
+
+    def handler(request):
+        if request.url.host == "api.fxtwitter.com":
+            return httpx.Response(200, text="<!DOCTYPE html>")  # how a missing post looks
+        return httpx.Response(200, json=cut)
+
+    replies.run(workspace, replies.pending(workspace), client=client(handler))
+    row = workspace.execute("SELECT text, attempts, error FROM replies WHERE tweet_id = '1001'").fetchone()
+    assert tuple(row) == ("The cut text", 1, None)
+    [job] = replies.pending(workspace)
+
+    # Next sync: only FxTwitter is asked, and the parent's attempts stay.
+    later = client(lambda request: httpx.Response(200, json={"tweet": {"text": "The whole text"}}))
+    replies.run(workspace, [job], client=later)
+    row = workspace.execute("SELECT text, attempts FROM replies WHERE tweet_id = '1001'").fetchone()
+    assert tuple(row) == ("The whole text", 1)

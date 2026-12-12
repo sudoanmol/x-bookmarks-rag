@@ -9,9 +9,9 @@ This tool captures all of it and makes it searchable:
 
 - **Posts and quoted posts**, captured from your own logged-in browser.
 - **The post a saved reply answers**, so "this is the right call" is found
-  by what it was about. It comes from X's public embed endpoint, without
-  your login. A long one is cut to about 275 characters, and the thread
-  below a post is not captured.
+  by what it was about. It comes from X's public embed endpoint, and a long
+  one's full text from [FxTwitter](https://github.com/FxEmbed/FxEmbed), both
+  without your login. The thread below a post is not captured.
 - **Linked pages and X Articles**, rendered in a real browser and reduced to
   readable text.
 - **Photos**, captioned and OCR'd by a vision model, so text inside a
@@ -70,7 +70,7 @@ Every stage runs on your machine, and none needs an API key.
 | Stage | Runs on |
 | --- | --- |
 | capture, normalize, extract | Playwright |
-| replies | X's public embed endpoint (`cdn.syndication.twimg.com`), no login |
+| replies | X's public embed endpoint (`cdn.syndication.twimg.com`), and FxTwitter for long posts; no login |
 | caption, translate | `gemma4:e4b` in Ollama |
 | transcribe | Whisper `large-v3-turbo` through MLX |
 | embed, index, search | `embeddinggemma` in Ollama |

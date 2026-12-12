@@ -23,7 +23,7 @@ LIST_TEXT_CHARS = 280
 Source = Literal["post", "quote", "reply_to", "article", "link", "image", "video"]
 SOURCES = (
     "post: the bookmarked post's own text. quote: the post it quotes. "
-    "reply_to: the post a bookmarked reply answers (a long one cut to about 275 characters). "
+    "reply_to: the post a bookmarked reply answers. "
     "article: an X Article (long-form post). link: a page the post links to, "
     "extracted in full. image: a photo's OCR text and description. "
     "video: a video's spoken words, with [m:ss] timestamps."
