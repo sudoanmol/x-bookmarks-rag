@@ -7,8 +7,6 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
 # The session file holds a live X login. It stays outside the repository so a
 # stray `git add -f` can never commit it.
 CONFIG_DIR = Path(
@@ -20,7 +18,11 @@ SETTINGS_PATH = CONFIG_DIR / "config.toml"
 # Chunk sources a user can leave out of the index. Posts always stay.
 EXCLUDABLE = ("article", "link", "image", "video", "quote", "reply_to")
 
-DATA_DIR = Path(os.environ.get("XBM_DATA_DIR", PROJECT_ROOT / "data"))
+# Data lives outside the install, so `uv tool install` can replace the code
+# without touching it.
+DATA_DIR = Path(
+    os.environ.get("XBM_DATA_DIR", Path.home() / ".local" / "share" / "x-bookmarks")
+)
 RAW_DIR = DATA_DIR / "raw"
 DB_PATH = DATA_DIR / "bookmarks.db"
 SYNC_LOG = DATA_DIR / "sync.log"
