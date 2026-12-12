@@ -10,7 +10,7 @@ This tool captures all of it and makes it searchable:
 - **Posts and quoted posts**, captured from your own logged-in browser.
 - **Linked pages and X Articles**, rendered in a real browser and reduced to
   readable text.
-- **The rest of a thread.** When a saved post opens a thread ("🧵", "1/"),
+- **The rest of a thread (experimental, off main).** When a saved post opens a thread ("🧵", "1/"),
   points below ("link in the replies"), or is itself a reply, the author's
   other posts and the post it answers are captured too, and so are the pages
   they link. Other people's replies are left out.

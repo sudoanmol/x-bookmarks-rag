@@ -10,6 +10,13 @@ only pays off for a big backfill.
 
 The pipeline and MCP server are done.
 
+> **This branch is experimental: thread capture. Do not merge into main.**
+> Owner, 2026-12-11: "park this in another branch ... we are not gonna merge
+> this just yet", until there is a safer way to capture threads. Opening one
+> post page per bookmark looks like bot behaviour, and X stopped answering
+> after 43 pages (§6, lesson 38). The owner's account is the risk; ask before
+> running `xbm threads` or a sync with threads on.
+
 **This file is the handoff.** Read all of it before you change anything. Many
 rules below cost hours to learn. The reasons are given so you can tell when a
 rule stops applying.
