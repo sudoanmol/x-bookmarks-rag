@@ -637,5 +637,44 @@ def eval_(
         )
     conn.close()
 
+
+@app.command(name="agent-eval", rich_help_panel="Pipeline stages")
+def agent_eval(
+    runs: int = typer.Option(1, "--runs", min=1, help="Runs per task. Agents vary, so 2 or more shows the spread."),
+    task: list[str] = typer.Option(None, "--task", help="Only these task ids."),
+    server_src: Path = typer.Option(None, "--server-src", help="Run the MCP server from this source tree, e.g. a checkout of an older commit."),
+    label: str = typer.Option("run", "--label", help="Name for the saved results."),
+    show_history: bool = typer.Option(False, "--history", help="Print the summary of every saved run and exit."),
+) -> None:
+    """Run real tasks through headless Claude Code with only the bookmark tools, and score the answers.
+
+    Tasks are in data/agent_tasks.jsonl. Results go to data/agent_eval/. It
+    runs on the owner's Claude subscription and takes several minutes.
+    """
+    from . import agent_eval as agent_mod
+
+    if show_history:
+        for row in agent_mod.history():
+            console.print(
+                f"{row['file']:34} calls {row['tool_calls']:5.1f}  get_bookmark {row['get_bookmark']:4.1f}  "
+                f"tokens {row['tokens']:9,.0f}  result chars {row['result_chars']:8,.0f}  "
+                f"cited {row['cited']:4.1f}  precision {row['precision']:.2f}  grade-2 {row['highly_relevant']:4.1f}  "
+                f"failed {row['failed']}",
+                markup=False,
+            )
+        return
+    tasks = agent_mod.load_tasks(config.DATA_DIR / "agent_tasks.jsonl")
+    if task:
+        tasks = [t for t in tasks if t.id in task]
+    queries = {q.query: q for q in evaluate_mod.load_queries(config.DATA_DIR / "eval_queries.jsonl")}
+    conn = index_mod.connect()
+    outcomes = agent_mod.run(conn, tasks, queries, runs=runs, server_src=server_src, log=console.log)
+    conn.close()
+    path = agent_mod.save(outcomes, label)
+    summary = agent_mod.summarize(outcomes)
+    console.print(" ".join(f"{k} {v:.2f}" if isinstance(v, float) else f"{k} {v}" for k, v in summary.items()), markup=False)
+    console.print(f"Saved {path}")
+
+
 if __name__ == "__main__":
     app()

@@ -301,6 +301,15 @@ real bookmarks:
   owner's Claude subscription and are cached, so a rerun grades only what is
   new. `xbm eval --pool` grades each query's whole pool.
 
+`xbm agent-eval` runs the tasks in `data/agent_tasks.jsonl` (`{"id", "prompt",
+"query"}`, where `query` names a graded query) through headless Claude Code
+with only the read-only bookmark tools, and records tool calls, tokens, and
+whether the bookmarks each answer cites are relevant. Results go to
+`data/agent_eval/`; `--history` prints every saved run. To compare against an
+older version on the same data, check it out somewhere and pass
+`--server-src <that checkout>`. It takes a few minutes on the Claude
+subscription.
+
 Tests use synthetic GraphQL fixtures and stub every model and network call:
 Ollama, MLX, and Modal. `AGENTS.md` holds the design decisions, the measurements behind
 them, and the lessons that cost real time.

@@ -61,6 +61,7 @@ uv run xbm index      # chunk and embed  (--rebuild, --no-* exclusions)
 uv run xbm search "..."  # hybrid search  (-n, --author, --source)
 uv run xbm eval       # known-item (eval.tsv) and graded (eval_queries.jsonl) scores
 uv run xbm eval --grade  # grade unjudged top-10 results with headless claude -p
+uv run xbm agent-eval --runs 2  # real tasks through headless Claude Code (--history, --server-src)
 uv run xbm schedule   # print a launchd job for a daily sync
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as data/ (--replace)
@@ -115,6 +116,7 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
 | `index.py` | Builds `chunks`, `chunk_vec`, `chunk_fts`. Owns the vec0 connection. |
 | `search.py` | Hybrid retrieval with reciprocal rank fusion, snippets, and browsing. |
 | `evaluate.py` | Known-item scores (`data/eval.tsv`) and graded scores of real queries: pooling, nDCG@10, Recall@25. |
+| `agent_eval.py` | Runs real tasks through headless Claude Code with only the bookmark tools; counts calls and tokens, grades the cited bookmarks. |
 | `judge.py` | Relevance grades 0/1/2 from headless `claude -p --model claude-sonnet-5-5`, which runs on the owner's subscription. |
 | `sync.py` | One sync at a time (a file lock), its recorded outcome, coverage counts, service checks. |
 | `mcp_server.py` | Stdio MCP tools for search, bookmark details, document reading, and sync. |
@@ -218,6 +220,15 @@ out of the means.
 | Search | nDCG@10 | R@25 | Known-item R@1 | R@5 | MRR |
 | --- | --: | --: | --: | --: | --: |
 | Hybrid, 2026-12-11 | 0.687 | 0.734 | 0.732 | 0.893 | 0.803 |
+
+**Agents are scored end to end too.** `xbm agent-eval` runs 10 tasks drawn
+from the real chats (`data/agent_tasks.jsonl`, "find bookmarks about X saved
+since Y and summarise the 3 best") through `claude -p --model
+claude-sonnet-5-5` with only the four read-only tools, no settings and no
+hooks. Each answer's cited bookmarks are graded against that task's graded
+query; one outside the query's filters counts as wrong, and an unjudged one is
+graded and cached. Agent runs vary a lot (one task took 3 calls, then 10), so
+run at least 2 per task and compare means, not single runs.
 
 To find the real queries again:
 `rg -o --no-filename '"name":"mcp__x-bookmarks__search_bookmarks","input":\{[^}]*\}' ~/.claude/projects`.
