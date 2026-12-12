@@ -463,15 +463,15 @@ Each of these cost real time. Do not rediscover them.
   `backup = [...]` in `config.toml` names any tool (restic in the README).
   `backup.run()` copies the live database with SQLite's backup API to
   `~/.cache/x-bookmarks/bookmarks.db` (a plain copy of a WAL file can be torn),
-  then runs the command with that copy, `data/raw` and `data/eval.tsv` added to
-  the end. Any non-zero exit is a failure: it is logged without failing the
+  then runs the command with that copy, `data/raw` and the eval files
+  (`backup.EVALS`) added to the end; the graded judgments cost model calls to redo. Any non-zero exit is a failure: it is logged without failing the
   sync, stored as `backup_error` in `sync_state`, and shown by `xbm status`
   and `sync_status`. `xbm backup` runs it on demand. The owner's command is
   `~/.local/bin/backup backup --tag x-bookmarks`, a restic wrapper for an
   encrypted repo in R2; keep anything personal like that out of the repo.
 - **`xbm restore <folder>` puts a backup back.** The user restores with their
   tool first; restic keeps absolute paths, so the files are found by name
-  (`bookmarks.db`, `data/raw`, `data/eval.tsv`). It never deletes:
+  (`bookmarks.db`, `data/raw`, and each of `backup.EVALS` under `data/`). It never deletes:
   `--replace` moves today's files to `data/replaced-<time>/`. The database
   holds the embeddings, so no reindex follows. Tested on 2026-12-11 against
   the real R2 snapshot: every count matched and search returned the same hits.

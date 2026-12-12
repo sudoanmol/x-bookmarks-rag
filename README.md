@@ -221,7 +221,7 @@ folder with your tool, then install it:
 
 ```sh
 restic -r /Volumes/Backup/x-bookmarks restore latest --target ~/restore
-xbm restore ~/restore             # finds the database, raw pages, and eval set inside
+xbm restore ~/restore             # finds the database, raw pages, and eval sets inside
 ```
 
 Search works at once: the database holds the embeddings. If `data/` already

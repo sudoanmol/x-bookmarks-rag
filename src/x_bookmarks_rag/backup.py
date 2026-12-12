@@ -8,7 +8,8 @@ added to the end. With no command set, nothing is backed up.
 
 What is saved: the database (captions, transcripts, and translations cost
 compute to redo), `data/raw` (X stops returning a bookmark once it is removed,
-so its raw page is the only copy), and the hand-written `data/eval.tsv`.
+so its raw page is the only copy), and the eval sets in `EVALS`: hand-written
+queries, and graded judgments that cost model calls to redo.
 The database holds the embeddings too, so a restore needs no reindex.
 
 `xbm restore <folder>` puts a backup back: restore it with the backup tool
@@ -28,10 +29,13 @@ from . import config
 # A stable staging path keeps the snapshot's tree the same on every run.
 STAGE = Path.home() / ".cache" / "x-bookmarks" / "bookmarks.db"
 
+# Eval sets and results in data/, saved and restored as they are.
+EVALS = ("eval.tsv", "eval_queries.jsonl", "judgments.jsonl", "agent_tasks.jsonl", "agent_eval")
+
 
 def paths() -> list[Path]:
     """What a backup saves, once the database is staged."""
-    found = [STAGE, config.RAW_DIR, config.DATA_DIR / "eval.tsv"]
+    found = [STAGE, config.RAW_DIR, *(config.DATA_DIR / name for name in EVALS)]
     return [path for path in found if path.exists()]
 
 
@@ -79,7 +83,7 @@ def restore(source: Path, *, replace: bool = False) -> Path | None:
     """
     db = _only(source, "bookmarks.db", lambda p: p.is_file())
     raw = _only(source, "raw", lambda p: p.is_dir() and p.parent.name == "data")
-    evals = [p for p in source.rglob("eval.tsv") if p.parent.name == "data"]
+    evals = [p for name in EVALS for p in source.rglob(name) if p.parent.name == "data"]
 
     check = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
@@ -95,7 +99,7 @@ def restore(source: Path, *, replace: bool = False) -> Path | None:
             config.DB_PATH.with_name(config.DB_PATH.name + "-wal"),
             config.DB_PATH.with_name(config.DB_PATH.name + "-shm"),
             config.RAW_DIR,
-            config.DATA_DIR / "eval.tsv",
+            *(config.DATA_DIR / name for name in EVALS),
         )
         if path.exists()
     ]
@@ -111,8 +115,11 @@ def restore(source: Path, *, replace: bool = False) -> Path | None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copy2(db, config.DB_PATH)
     shutil.copytree(raw, config.RAW_DIR, dirs_exist_ok=True)
-    if evals:
-        shutil.copy2(evals[0], config.DATA_DIR / "eval.tsv")
+    for path in evals:
+        if path.is_dir():
+            shutil.copytree(path, config.DATA_DIR / path.name, dirs_exist_ok=True)
+        else:
+            shutil.copy2(path, config.DATA_DIR / path.name)
     return aside
 
 

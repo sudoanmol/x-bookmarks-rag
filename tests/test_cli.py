@@ -213,7 +213,7 @@ def test_a_backup_saves_a_copy_of_the_db_and_the_raw_pages(backup_env, data_dir,
     script.chmod(0o755)
 
     assert backup_env.run((str(script), "backup")) == "snapshot 1a2b saved"
-    # eval.tsv does not exist here, so it is not passed.
+    # No eval files exist here, so none are passed.
     assert args.read_text().splitlines() == ["backup", str(backup_env.STAGE), str(data_dir / "raw")]
     copy = sqlite3.connect(backup_env.STAGE)
     assert copy.execute("SELECT value FROM sync_state WHERE key = 'watermark'").fetchone() == ("42",)
@@ -256,6 +256,9 @@ def restored(tmp_path):
     raw.mkdir(parents=True)
     (raw / "page-0001.json").write_text("{}")
     (raw.parent.parent / "eval.tsv").write_text("query\t1\tpost\n")
+    (raw.parent.parent / "judgments.jsonl").write_text("{}\n")
+    (raw.parent.parent / "agent_eval" / "after").mkdir(parents=True)
+    (raw.parent.parent / "agent_eval" / "after" / "summary.json").write_text("{}")
     conn = sqlite3.connect(db_file)
     conn.execute("CREATE TABLE marker (value TEXT)")
     conn.execute("INSERT INTO marker VALUES ('restored')")
@@ -276,6 +279,8 @@ def test_restore_installs_a_backup_into_an_empty_data_dir(restored, data_dir):
     assert _marker(config.DB_PATH) == "restored"
     assert (config.RAW_DIR / "20260825T194517Z" / "page-0001.json").exists()
     assert (data_dir / "eval.tsv").read_text() == "query\t1\tpost\n"
+    assert (data_dir / "judgments.jsonl").exists()
+    assert (data_dir / "agent_eval" / "after" / "summary.json").exists()
 
 
 def test_restore_never_overwrites_todays_data_without_replace(restored, data_dir):
