@@ -28,7 +28,7 @@ runs real tasks end to end. `AGENTS.md` §5 has the scores.
 | 9 | Post text on linked-page chunks | Rejected. Linked-page MRR fell from 0.872 to 0.786. The queries describe pages, not why a page was saved, so this test favours rejection. |
 | 10 | 2,000-character chunks | Rejected. 74% more chunks and no gain. |
 | 11 | Failing sources | Google Sheets done: 9 of 12 now export as CSV, and the other 3 are private. YouTube open: yt-dlp got HTTP 429 on captions. |
-| 12 | Local reranker | Not built. R@5 is about 0.9. Revisit if the top hit is often wrong in real use. |
+| 12 | Local reranker | Rejected 2026-12-11. Three cross-encoders over the hybrid top 30: none beat the noise band on the graded queries, all lowered known-item R@1, and the better ones took 3 to 6.5 s a query. Numbers in `AGENTS.md` §5. |
 
 ## New features
 

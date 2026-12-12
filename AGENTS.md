@@ -66,7 +66,7 @@ uv run xbm schedule   # print a launchd job for a daily sync
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as data/ (--replace)
 
-uv run pytest -q      # 179 tests, all offline, ~2s
+uv run pytest -q      # 189 tests, all offline, ~2s
 ```
 
 Ollama must be running, with `embeddinggemma` and `gemma4:e4b` pulled.
@@ -245,8 +245,26 @@ the tool schemas, and the per-task spread is wider than the gain.
 To find the real queries again:
 `rg -o --no-filename '"name":"mcp__x-bookmarks__search_bookmarks","input":\{[^}]*\}' ~/.claude/projects`.
 
-**A local reranker was not built.** It adds a dependency and latency, and R@5 is
-already about 0.9. R@1 (0.75) is the gap it could address.
+**No reranker.** Tested 2026-12-11: a cross-encoder reorders the hybrid top
+30, reading each hit's title, post (300 characters) and best passage, through
+sentence-transformers on the Mac's GPU, one model at a time. It was scored
+alone and fused with the hybrid order by RRF. The band is a paired bootstrap
+95% interval of the nDCG@10 change over the 49 graded queries.
+
+| Reranker | nDCG@10 | 95% band of the change | Known R@1 | Known MRR | Latency per query | GPU memory |
+| --- | --: | --- | --: | --: | --: | --: |
+| None (hybrid) | 0.687 | | 0.732 | 0.803 | | |
+| ms-marco-MiniLM-L6-v2 | 0.638 | −0.096 to −0.010 | 0.607 | 0.670 | 153 ms | 1.1 GB |
+| same, fused | 0.679 | −0.043 to +0.021 | 0.589 | 0.694 | | |
+| bge-reranker-v2-m3 | 0.659 | −0.077 to +0.016 | 0.589 | 0.677 | 3.1 s | 4.3 GB |
+| same, fused | 0.692 | −0.020 to +0.027 | 0.625 | 0.737 | | |
+| Qwen3-Reranker-0.6B (seq-cls) | 0.390 | −0.366 to −0.231 | 0.054 | 0.162 | 6.5 s | 8.6 GB |
+
+None beats the noise band on the graded queries, and every one lowers
+known-item R@1. Qwen3's scores come from plain (query, document) pairs
+without its instruction template, so they say nothing about the model, but
+6.5 s and 8.6 GB rule it out on an 18 GB Mac anyway. Revisit only with a
+reranker that understands short social posts, not web passages.
 
 **Transcription stays on Whisper** (owner, 2026-12-11: "lets just keep
 whisper"). Parakeet and Cohere Transcribe 2 score better on public tests, but
@@ -557,7 +575,7 @@ owner's decision.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 179 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 189 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:
