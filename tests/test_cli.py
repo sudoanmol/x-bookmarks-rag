@@ -244,14 +244,15 @@ def test_backup_is_off_until_configured(settings_file, data_dir):
     assert "No backup command is set" in result.output
 
 
-@pytest.fixture
-def restored(tmp_path):
-    """A folder laid out the way `restic restore --target` leaves it: absolute paths inside."""
+@pytest.fixture(params=["Users/me/.local/share/x-bookmarks", "Users/me/x-bookmarks-rag/data"])
+def restored(tmp_path, request):
+    """A folder laid out the way `restic restore --target` leaves it: absolute
+    paths inside, from today's data folder or the old one beside the code."""
     import sqlite3
 
     root = tmp_path / "restore"
     db_file = root / "Users/me/.cache/x-bookmarks/bookmarks.db"
-    raw = root / "Users/me/x-bookmarks-rag/data/raw/20260825T194517Z"
+    raw = root / request.param / "raw/20260825T194517Z"
     db_file.parent.mkdir(parents=True)
     raw.mkdir(parents=True)
     (raw / "page-0001.json").write_text("{}")

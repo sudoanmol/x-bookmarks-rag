@@ -68,7 +68,7 @@ uv run xbm schedule   # install the launchd job for a daily sync (--hour)
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as the data folder (--replace)
 
-uv run pytest -q      # 222 tests, all offline, ~2s
+uv run pytest -q      # 225 tests, all offline, ~2s
 ```
 
 `xbm setup` installs and starts everything the chosen sources need: Ollama
@@ -528,8 +528,11 @@ Each of these cost real time. Do not rediscover them.
   `~/.local/bin/backup backup --tag x-bookmarks`, a restic wrapper for an
   encrypted repo in R2; keep anything personal like that out of the repo.
 - **`xbm restore <folder>` puts a backup back.** The user restores with their
-  tool first; restic keeps absolute paths, so the files are found by name
-  (`bookmarks.db`, `data/raw`, and each of `backup.EVALS` under `data/`). It never deletes:
+  tool first; restic keeps absolute paths, so the files are found inside it:
+  `bookmarks.db` by name, and the data folder as the `raw/` that holds
+  captured pages, whatever its parent is called (the folder moved from
+  `data/` to `~/.local/share/x-bookmarks` on 2026-12-11), with each of
+  `backup.EVALS` beside it. It never deletes:
   `--replace` moves today's files to `data/replaced-<time>/`. The database
   holds the embeddings, so no reindex follows. Tested on 2026-12-11 against
   the real R2 snapshot: every count matched and search returned the same hits.
@@ -635,7 +638,7 @@ not merge it or open post pages with the session without the owner's say.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 222 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 225 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

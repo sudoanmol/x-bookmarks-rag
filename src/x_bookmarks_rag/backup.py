@@ -82,8 +82,10 @@ def restore(source: Path, *, replace: bool = False) -> Path | None:
     which is returned. Without it, an existing database stops the restore.
     """
     db = _only(source, "bookmarks.db", lambda p: p.is_file())
-    raw = _only(source, "raw", lambda p: p.is_dir() and p.parent.name == "data")
-    evals = [p for name in EVALS for p in source.rglob(name) if p.parent.name == "data"]
+    # The data folder is wherever its raw pages are, whatever it is called:
+    # `data/` beside the code before 2026-12-11, `~/.local/share/x-bookmarks` after.
+    raw = _only(source, "raw", lambda p: p.is_dir() and any(p.glob("*/page-*.json")))
+    evals = [raw.parent / name for name in EVALS if (raw.parent / name).exists()]
 
     check = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
