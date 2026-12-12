@@ -39,7 +39,7 @@ These gaps are on purpose. Daily use does not need them.
 
 ```mermaid
 flowchart TD
-    X["x.com/i/bookmarks<br/>(your browser session)"] -->|"capture: GraphQL responses"| RAW[("data/raw/<br/>raw JSON pages")]
+    X["x.com/i/bookmarks<br/>(your browser session)"] -->|"capture: GraphQL responses"| RAW[("raw/<br/>raw JSON pages")]
     RAW -->|normalize| DB[("SQLite<br/>bookmarks · authors · media · links")]
     DB -->|"replies<br/>public embed endpoint, no login"| REP[("replies<br/>the post each reply answers")]
     REP --> CHUNK
@@ -58,7 +58,7 @@ flowchart TD
 
     IDX --> SEARCH["hybrid search<br/>vectors + BM25, RRF"]
     SEARCH --> CLI["xbm search"]
-    SEARCH --> MCP["xbm-mcp<br/>Claude Code · Codex"]
+    SEARCH --> MCP["xbm-mcp<br/>Claude Code · Codex · pi · OpenCode"]
 ```
 
 Data flows one way. Each stage reads only what the stage before it wrote, and
@@ -79,38 +79,23 @@ For a big backfill, `xbm caption --modal` and `xbm transcribe --modal` run on
 [Modal](https://modal.com) GPUs instead: about $1 for 600 photos on one H100,
 and under $1 for 51 hours of video on up to 8 L4s.
 
-## Requirements
-
-- An Apple Silicon Mac
-- [uv](https://docs.astral.sh/uv/)
-- [Ollama](https://ollama.com)
-- `ffmpeg` (`brew install ffmpeg`), for transcripts
-- Optional: a [Modal](https://modal.com) account, for `--modal` backfills
-
 ## Install
 
 ```sh
-git clone https://github.com/sudoanmol/x-bookmarks-rag
-cd x-bookmarks-rag
-uv tool install --editable .
-"$(uv tool dir)/x-bookmarks-rag/bin/playwright" install chromium
-ollama pull embeddinggemma gemma4:e4b
+uv tool install git+https://github.com/sudoanmol/x-bookmarks-rag
+xbm setup
 ```
 
-Whisper downloads itself the first time it runs.
-
-This puts `xbm` and `xbm-mcp` on your `PATH`, so they work from any directory.
-If your shell cannot find them, run `uv tool update-shell` and open a new
-terminal.
-
-Keep the clone where it is: the install is editable, and `data/` lives in the
-repository. Code changes apply at once. After a dependency changes,
-run `uv tool install --editable --force .` from the clone.
+`xbm setup` asks what to index and which coding agents to connect (Claude
+Code, Codex, pi, OpenCode), then does the rest: installs Ollama and ffmpeg if
+they are missing, downloads the models your choices need, signs you in to X,
+adds the MCP server to your agents, schedules a daily sync, and builds the
+index. Run it again any time to change an answer. It needs an Apple Silicon
+Mac.
 
 ## Use
 
 ```sh
-xbm login          # opens a browser; sign in to X once
 xbm sync           # capture, enrich, and index what is new
 xbm search "the article about kv caching"
 xbm status         # the last sync, coverage per stage, what each stage needs
@@ -152,53 +137,19 @@ xbm normalize      # rebuild the database from raw pages
 A failed photo or video is not retried on its own, because the usual failure
 is media deleted at X. Pass `--retry`.
 
-## Sync every day
-
-`xbm schedule` prints a launchd job that runs `xbm sync` once a day and logs to
-`data/sync.log`. If the sync fails, including when your X session has expired,
-macOS shows a notification.
-
-```sh
-xbm schedule --hour 3 > ~/Library/LaunchAgents/com.x-bookmarks.sync.plist
-launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.x-bookmarks.sync.plist
-```
-
 ## Choosing what to index
 
-Posts are always indexed. Everything else can be left out, which also skips
-the stage that produces it. Save your choice in
-`~/.config/x-bookmarks/config.toml`:
-
-```toml
-exclude = ["video", "quote"]   # any of: article, link, image, video, quote, reply_to
-translate = true               # false indexes foreign text as written
-```
-
-`xbm sync` and `xbm index` both read it. Flags add to it for one run:
-
-```sh
-xbm sync --no-images          # config, plus no photos this run
-xbm sync --no-videos --no-translate
-xbm index --no-links
-```
-
-| Flag | Leaves out |
-| --- | --- |
-| `--no-articles` | X Articles |
-| `--no-links` | linked pages and link cards |
-| `--no-images` | photo captions and OCR |
-| `--no-videos` | video transcripts |
-| `--no-quotes` | quoted posts |
-| `--no-replies` | the post each saved reply answers |
-| `--no-translate` | translation; foreign text is indexed as written |
-
-Leaving something out removes it from the index but keeps it in the database.
-Include it again and the next `xbm index` brings it back.
+Posts are always indexed. `xbm setup` saves your other choices to
+`~/.config/x-bookmarks/config.toml`. Flags leave more out for one run:
+`--no-articles`, `--no-links`, `--no-images`, `--no-videos`, `--no-quotes`,
+`--no-replies`, `--no-translate`. Leaving something out removes it from the index but keeps it
+in the database.
 
 ## Back up your data
 
-Most of `data/` can be rebuilt, but not all of it. X stops returning a bookmark
-once you remove it, so `data/raw` holds the only copy of what you un-bookmarked.
+Your data lives in `~/.local/share/x-bookmarks`. Most of it can be rebuilt,
+but not all of it. X stops returning a bookmark once you remove it, so `raw/`
+holds the only copy of what you un-bookmarked.
 The database holds captions, transcripts, and translations that took compute
 to make.
 
@@ -232,9 +183,9 @@ restic -r /Volumes/Backup/x-bookmarks restore latest --target ~/restore
 xbm restore ~/restore             # finds the database, raw pages, and eval sets inside
 ```
 
-Search works at once: the database holds the embeddings. If `data/` already
+Search works at once: the database holds the embeddings. If the data folder already
 has a database, `xbm restore` stops; `--replace` moves it to
-`data/replaced-<time>/` first, so nothing is deleted.
+`replaced-<time>/` inside it first, so nothing is deleted.
 
 ## Use it from a coding agent (MCP)
 
@@ -249,21 +200,8 @@ has a database, `xbm restore` stops; `--replace` moves it to
 | `sync_bookmarks()` | Starts `xbm sync` in the background and returns at once. |
 | `sync_status()` | Whether a sync is running, how the last one ended and why, coverage counts, and which services are ready. |
 
-### Claude Code
-
-```sh
-claude mcp add --scope user x-bookmarks -- xbm-mcp
-```
-
-Check it with `claude mcp list`, or `/mcp` inside a session.
-
-### Codex
-
-```sh
-codex mcp add x-bookmarks -- xbm-mcp
-```
-
-Check it with `codex mcp list`.
+`xbm setup` adds it to the agents you pick. For any other agent, the server
+is the `xbm-mcp` command.
 
 ## How capture works
 
@@ -294,13 +232,14 @@ expires, capture stops with an error instead of reporting zero bookmarks.
 
 ```sh
 uv sync
+uv tool install --editable --force .   # make `xbm` run this checkout
 uv run pytest -q          # offline, about two seconds
 xbm eval                  # known-item and graded search scores
 xbm eval --grade          # also grade top-10 results no one has judged yet
 ```
 
-`xbm eval` reads two test sets from `data/`, both gitignored because they name
-real bookmarks:
+`xbm eval` reads two test sets from the data folder, kept out of git because
+they name real bookmarks:
 
 - `eval.tsv`, known-item queries: each line is `query<TAB>tweet_id<TAB>label`.
 - `eval_queries.jsonl`, real queries agents sent to `search_bookmarks`, with
@@ -309,11 +248,11 @@ real bookmarks:
   owner's Claude subscription and are cached, so a rerun grades only what is
   new. `xbm eval --pool` grades each query's whole pool.
 
-`xbm agent-eval` runs the tasks in `data/agent_tasks.jsonl` (`{"id", "prompt",
+`xbm agent-eval` runs the tasks in `agent_tasks.jsonl` (`{"id", "prompt",
 "query"}`, where `query` names a graded query) through headless Claude Code
 with only the read-only bookmark tools, and records tool calls, tokens, and
 whether the bookmarks each answer cites are relevant. Results go to
-`data/agent_eval/`; `--history` prints every saved run. To compare against an
+`agent_eval/`; `--history` prints every saved run. To compare against an
 older version on the same data, check it out somewhere and pass
 `--server-src <that checkout>`. It takes a few minutes on the Claude
 subscription.

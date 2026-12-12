@@ -15,9 +15,11 @@ dependencies = [
     "modal>=1.6.3",
     "ollama>=0.6.2",
     "playwright>=1.62.0",
+    "questionary>=2.1.1",
     "rich>=15.0.0",
     "silero-vad>=6.2.3 ; sys_platform == 'darwin'",
     "sqlite-vec>=0.1.9",
+    "tomlkit>=0.15.3",
     "typer>=0.27.1",
 ]
 

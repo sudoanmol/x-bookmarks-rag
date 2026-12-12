@@ -47,6 +47,7 @@ outside the repo on purpose.
 ## 2. Commands
 
 ```bash
+uv run xbm setup      # the whole first-run setup, asked step by step (--yes takes defaults)
 uv run xbm login      # opens a browser; the owner signs in by hand
 uv run xbm sync       # every stage below, in order, on what is new
 uv run xbm status     # the last sync, coverage per stage, readiness of each service
@@ -63,19 +64,24 @@ uv run xbm search "..."  # hybrid search  (-n, --author, --source)
 uv run xbm eval       # known-item (eval.tsv) and graded (eval_queries.jsonl) scores
 uv run xbm eval --grade  # grade unjudged top-10 results with headless claude -p
 uv run xbm agent-eval --runs 2  # real tasks through headless Claude Code (--history, --server-src)
-uv run xbm schedule   # print a launchd job for a daily sync
+uv run xbm schedule   # install the launchd job for a daily sync (--hour)
 uv run xbm backup     # run the backup command from config.toml now
-uv run xbm restore <folder>  # install a restored backup as data/ (--replace)
+uv run xbm restore <folder>  # install a restored backup as the data folder (--replace)
 
-uv run pytest -q      # 214 tests, all offline, ~2s
+uv run pytest -q      # 222 tests, all offline, ~2s
 ```
 
-Ollama must be running, with `embeddinggemma` and `gemma4:e4b` pulled.
-Transcription needs `ffmpeg` from Homebrew; Whisper downloads itself on first use.
+`xbm setup` installs and starts everything the chosen sources need: Ollama
+with `embeddinggemma` (and `gemma4:e4b` for photos or translation), Whisper and
+`ffmpeg` for videos, and Playwright's Chromium.
+
+**The data folder is `~/.local/share/x-bookmarks`** (`XBM_DATA_DIR`
+overrides it), outside the code, so `uv tool install` can replace the code
+without touching the data. Below, `data/` means that folder.
 
 The owner also has a global `xbm` and `xbm-mcp`, from
-`uv tool install --editable .`. Run that with `--force` after a dependency
-changes. See §6, lesson 28.
+`uv tool install --editable .` in the main checkout, so code changes apply at
+once. Run that with `--force` after a dependency changes. See §6, lesson 28.
 
 ---
 
@@ -123,6 +129,7 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
 | `sync.py` | One sync at a time (a file lock), its recorded outcome, coverage counts, service checks. |
 | `mcp_server.py` | Stdio MCP tools for search, bookmark details, document reading, and sync. |
 | `inspect.py` | The gate report that drives build decisions. |
+| `wizard.py` | `xbm setup`: the questions, config.toml, model downloads, agent registration, the launchd job. |
 | `cli.py` | Typer entry point. |
 
 ### Two connection functions. Do not mix them.
@@ -418,14 +425,14 @@ Each of these cost real time. Do not rediscover them.
     concurrently. `extract.run` raises when a worker crashes, because the
     tally alone read `0 extracted 0 failed`.
 28. **`uv tool install` ignores `uv.lock`.** The global tool resolves its own
-    versions, so its Python and Playwright can differ from `.venv`. It must be
-    `--editable`, because `config.py` finds `data/` relative to its
-    source file. Install its browser with
+    versions, so its Python and Playwright can differ from `.venv`. Install its
+    browser with
     `~/.local/share/uv/tools/x-bookmarks-rag/bin/playwright install chromium`.
     `.venv` has no browser, so run `xbm extract`, not `uv run xbm extract`.
     A `--force` reinstall can upgrade Playwright, which then wants a browser
     build that is not downloaded: every extract worker crashed on 2026-11-20.
-    `xbm status` and `sync_status` launch the browser to catch this.
+    `xbm status` and `sync_status` launch the browser to catch this, and
+    `xbm setup` installs the build its own Playwright wants.
 29. **A Google Sheet renders no readable text**, even at `/htmlview`. Public
     sheets export as CSV without a login, so `extract_sheet` skips the browser.
     It reads the first tab only, and private sheets fail with a 401.
@@ -469,11 +476,30 @@ Each of these cost real time. Do not rediscover them.
 39. **X's embed endpoint answers `{}` with HTTP 200 when `token` is missing.**
     Any value works; `replies.token` computes the one react-tweet sends. Check
     the body, not the status: an empty answer is a failure, never "fetched".
+40. **Each agent's own `mcp add` writes its config; only Claude Code refuses
+    to overwrite.** `claude mcp add` fails when the name exists, so setup
+    removes it first. Codex, pi (`pi mcp add`, built in since 1.7) and
+    OpenCode (`opencode mcp add --global`) replace the entry. OpenCode 2.5's
+    `opencode mcp list` prints "No MCP servers configured" even for a config
+    it uses; check with `opencode debug config --standalone` instead. To test
+    without touching the owner's agents, point each at a temp folder:
+    `CLAUDE_CONFIG_DIR`, `CODEX_HOME` (it must already exist),
+    `PI_CODING_AGENT_DIR`, `XDG_CONFIG_HOME`.
 
 ---
 
 ## 7. The CLI
 
+- **`xbm setup` is the only install step after `uv tool install`.** It asks
+  three questions (sources, agents, daily sync), saves the sources to
+  config.toml with tomlkit so the `backup` key and comments survive, then
+  checks before it acts at every step: Ollama, models (with a disk check),
+  ffmpeg, the browser, the X login, each agent, the launchd job. So a rerun
+  changes an answer without redoing the rest. With no terminal (an agent
+  running it) it takes the defaults. Its first sync passes `index_early`, an
+  extra index right after capture, so a new user can search posts long before
+  captions and transcripts finish. Agents get the absolute path of `xbm-mcp`,
+  because an agent started from a GUI may not have `~/.local/bin` on PATH.
 - `xbm sync` runs capture, replies, extract, caption, transcribe, translate, index. A
   failed stage does not stop the rest; the run exits non-zero at the end.
   Each stage is a `_stage()` function in `cli.py` that its own command and
@@ -609,7 +635,7 @@ not merge it or open post pages with the session without the owner's say.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 214 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 222 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

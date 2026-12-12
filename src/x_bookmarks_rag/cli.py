@@ -5,6 +5,8 @@ from __future__ import annotations
 import plistlib
 import shlex
 import shutil
+import subprocess
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -162,33 +164,32 @@ def sync(
     """
     try:
         with sync_mod.lock():
-            _sync(
-                full, max_pages, headed,
-                no_articles, no_links, no_images, no_videos, no_quotes, no_replies, no_translate,
+            console.rule(f"[bold]xbm sync {db.now_iso()}")
+            exclude, translate = _resolve(
+                no_articles, no_links, no_images, no_videos, no_quotes, no_replies, no_translate
             )
+            _sync(full, max_pages, headed, exclude, translate)
     except sync_mod.AlreadyRunning as exc:
         console.print(f"[yellow]{exc} `xbm status` shows its progress.[/yellow]")
         raise typer.Exit(1)
 
 
 def _sync(
-    full: bool, max_pages: int, headed: bool,
-    no_articles: bool, no_links: bool, no_images: bool, no_videos: bool, no_quotes: bool, no_replies: bool,
-    no_translate: bool,
+    full: bool, max_pages: int, headed: bool, exclude: frozenset[str], translate: bool,
+    index_early: bool = False,
 ) -> None:
-    console.rule(f"[bold]xbm sync {db.now_iso()}")
+    """Run every stage. `index_early` also indexes right after capture, so a
+    first sync is searchable long before captions and transcripts finish."""
     sync_mod.record(sync_started_at=db.now_iso(), sync_stage="starting")
     conn = db.connect()
     if not full and not max_pages and sync_mod.full_due(conn):
         full = True
         console.print("[dim]The last full walk was over a week ago, so this one walks every bookmark.[/dim]")
     conn.close()
-    exclude, translate = _resolve(
-        no_articles, no_links, no_images, no_videos, no_quotes, no_replies, no_translate
-    )
     kinds = {k for k, source in (("x_article", "article"), ("link", "link")) if source not in exclude}
     stages = [
         ("capture", lambda: _capture(full, max_pages, headed)),
+        ("index", lambda: _index(exclude=exclude, translated=translate), index_early),
         ("replies", _replies, "reply_to" not in exclude),
         ("extract", lambda: _extract(kinds), bool(kinds)),
         ("caption", _caption, "image" not in exclude),
@@ -534,7 +535,7 @@ def transcribe(limit: int = Limit, retry: bool = Retry, use_modal: bool = UseMod
 
 @app.command(rich_help_panel="Pipeline stages")
 def translate() -> None:
-    """Translate foreign chunks into English in Ollama. Run `xbm index` after."""
+    """Translate foreign chunks into English with gemma4 in Ollama. Run `xbm index` after."""
     _translate(_resolve(False, False, False, False, False, False, False)[0])
 
 
@@ -619,18 +620,96 @@ def launchd_plist(xbm: str, log: Path, hour: int, path: str) -> bytes:
     )
 
 
+def _daily_job(hour: int) -> bytes:
+    xbm = Path(sys.executable).with_name("xbm")
+    ffprobe = shutil.which("ffprobe")
+    brew_bin = Path(ffprobe).parent if ffprobe else Path("/opt/homebrew/bin")
+    return launchd_plist(str(xbm), config.SYNC_LOG, hour, f"{brew_bin}:/usr/bin:/bin:/usr/sbin:/sbin")
+
+
 @app.command(rich_help_panel="Setup")
 def schedule(hour: int = typer.Option(3, "--hour", min=0, max=23, help="Hour of the day to sync.")) -> None:
-    """Print a launchd job for a daily sync. See the README to enable it."""
-    xbm, ffprobe = shutil.which("xbm"), shutil.which("ffprobe")
-    if not xbm:
-        console.print("[red]xbm is not on PATH. Install it as a uv tool first.[/red]")
+    """Sync every day at this hour, with a launchd job. Replaces an earlier one."""
+    from . import wizard
+
+    wizard.install_schedule(_daily_job(hour))
+    console.print(f"[green]xbm sync runs every day at {hour}:00.[/green] [dim]{wizard.PLIST}, log {config.SYNC_LOG}[/dim]")
+
+
+@app.command(rich_help_panel="Setup")
+def setup(
+    yes: bool = typer.Option(False, "--yes", "-y", help="Take every default instead of asking."),
+) -> None:
+    """Set everything up: what to index, models, X login, agents, a daily sync, and the first index.
+
+    Run it again any time to change an answer; finished steps are skipped.
+    """
+    from . import wizard
+
+    steps = iter(["What to index", "Models and tools", "X login", "Agents", "Daily sync", "First sync"])
+
+    def step() -> None:
+        console.rule(f"[bold]{next(steps)}", align="left")
+
+    try:
+        wizard.check_platform()
+        step()
+        answers = wizard.ask(console, assume_yes=yes or not sys.stdin.isatty())
+        wizard.save_settings(answers)
+        console.print(f"[dim]Saved to {config.SETTINGS_PATH}. Change it with `xbm setup` again.[/dim]")
+
+        step()
+        wizard.start_ollama(console)
+        missing = wizard.missing_models(wizard.models_needed(answers))
+        wizard.check_disk(missing)
+        for model in missing:
+            wizard.pull(console, model)
+        if "video" not in answers.exclude and not shutil.which("ffprobe"):
+            wizard.brew(console, "ffmpeg")
+        wizard.install_browser(console)
+        console.print("[green]Models and tools are ready.[/green]")
+
+        step()
+        if session.session_exists():
+            console.print("[green]Already signed in.[/green] [dim]`xbm login` signs in again.[/dim]")
+        else:
+            login()
+
+        step()
+        for agent in answers.agents:
+            problem = wizard.connect_agent(agent)
+            if problem:
+                console.print(f"[red]{agent.title}: {escape(problem)}[/red]")
+            else:
+                console.print(f"[green]{agent.title}[/green] [dim]has the x-bookmarks tools in new sessions.[/dim]")
+        if not answers.agents:
+            console.print("[dim]No agents chosen. `xbm-mcp` is the stdio server to add to any agent.[/dim]")
+
+        step()
+        if answers.schedule:
+            schedule(hour=3)
+        else:
+            console.print("[dim]No daily sync. `xbm schedule` adds one, `xbm sync` runs one now.[/dim]")
+
+        step()
+        console.print(
+            "[dim]The first sync captures every bookmark, indexes the posts, then reads pages, photos, "
+            "and videos. Search works once the first index finishes; Ctrl-C after that is safe, "
+            "and the next `xbm sync` carries on.[/dim]"
+        )
+        with sync_mod.lock():
+            exclude, translate = _resolve(False, False, False, False, False, False, False)
+            _sync(False, 0, False, exclude, translate, index_early=True)
+    except wizard.SetupFailed as exc:
+        console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1)
-    if not ffprobe:
-        console.print("[red]ffprobe is not on PATH. Run `brew install ffmpeg` first.[/red]")
+    except subprocess.CalledProcessError as exc:
+        console.print(f"[red]`{shlex.join(map(str, exc.cmd))}` failed with exit {exc.returncode}.[/red]")
         raise typer.Exit(1)
-    path = f"{Path(ffprobe).parent}:/usr/bin:/bin:/usr/sbin:/sbin"
-    typer.echo(launchd_plist(xbm, config.SYNC_LOG, hour, path).decode(), nl=False)
+    except sync_mod.AlreadyRunning:
+        console.print("[yellow]A sync is already running, so setup stops here. `xbm status` shows its progress.[/yellow]")
+        raise typer.Exit(1)
+    console.print('\n[bold green]Done.[/bold green] Try [bold]xbm search "the article about kv caching"[/bold], or ask an agent about your bookmarks.')
 
 
 @app.command(name="eval", rich_help_panel="Pipeline stages")
