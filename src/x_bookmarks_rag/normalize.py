@@ -63,6 +63,8 @@ def normalize(paths: Iterable[Path] | None = None) -> NormalizeResult:
                 db.upsert_bookmark(conn, record["bookmark"], seen_at=_capture_time(path))
                 db.replace_media(conn, tweet_id, record["media"])
                 db.replace_links(conn, tweet_id, record["links"])
+                if record["bookmark"].get("reply_to_id"):
+                    db.set_reply_parent(conn, tweet_id, record["bookmark"]["reply_to_id"])
 
                 result.seen_ids.add(tweet_id)
                 result.bookmarks += 1

@@ -337,6 +337,7 @@ def parse_entry(entry: dict) -> dict | None:
         "quoted_text": quoted_text,
         **extract_article(tweet),
         "conversation_id": legacy.get("conversation_id_str"),
+        "reply_to_id": legacy.get("in_reply_to_status_id_str"),
         "url": f"https://x.com/{screen_name}/status/{tweet_id}",
     }
 

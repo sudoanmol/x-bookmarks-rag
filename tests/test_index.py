@@ -194,11 +194,7 @@ def test_blank_runs_collapse():
 def test_article_stub_is_dropped_once_the_body_exists(indexed):
     from x_bookmarks_rag import chunk as chunk_mod
 
-    row = indexed.execute(
-        "SELECT b.tweet_id, b.text, b.quoted_text, b.lang, b.article_title,"
-        " b.article_preview, a.screen_name FROM bookmarks b"
-        " LEFT JOIN authors a USING(author_id) WHERE b.article_title IS NOT NULL"
-    ).fetchone()
+    row = indexed.execute(index_mod.BOOKMARK_SQL + " AND b.article_title IS NOT NULL").fetchone()
     assert row is not None
     with_stub = chunk_mod.chunks_for_row(row)
     without = chunk_mod.chunks_for_row(row, skip_article=True)

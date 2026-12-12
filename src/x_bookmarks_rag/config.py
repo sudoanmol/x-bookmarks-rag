@@ -18,7 +18,7 @@ STATE_PATH = CONFIG_DIR / "state.json"
 SETTINGS_PATH = CONFIG_DIR / "config.toml"
 
 # Chunk sources a user can leave out of the index. Posts always stay.
-EXCLUDABLE = ("article", "link", "image", "video", "quote")
+EXCLUDABLE = ("article", "link", "image", "video", "quote", "reply_to")
 
 DATA_DIR = Path(os.environ.get("XBM_DATA_DIR", PROJECT_ROOT / "data"))
 RAW_DIR = DATA_DIR / "raw"

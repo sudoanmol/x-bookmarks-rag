@@ -116,11 +116,12 @@ NoLinks = typer.Option(False, "--no-links", help="Leave out linked pages and lin
 NoImages = typer.Option(False, "--no-images", help="Leave out photo captions and OCR.")
 NoVideos = typer.Option(False, "--no-videos", help="Leave out video transcripts.")
 NoQuotes = typer.Option(False, "--no-quotes", help="Leave out quoted posts.")
+NoReplies = typer.Option(False, "--no-replies", help="Leave out the posts that bookmarked replies answer.")
 NoTranslate = typer.Option(False, "--no-translate", help="Index foreign text untranslated.")
 
 
 def _resolve(
-    articles: bool, links: bool, images: bool, videos: bool, quotes: bool, no_translate: bool
+    articles: bool, links: bool, images: bool, videos: bool, quotes: bool, replies: bool, no_translate: bool
 ) -> tuple[frozenset[str], bool]:
     """Merge config.toml with this run's flags into (exclude, translate)."""
     try:
@@ -128,7 +129,9 @@ def _resolve(
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1)
-    flags = {"article": articles, "link": links, "image": images, "video": videos, "quote": quotes}
+    flags = {
+        "article": articles, "link": links, "image": images, "video": videos, "quote": quotes, "reply_to": replies,
+    }
     exclude = saved.exclude | {source for source, skip in flags.items() if skip}
     translate = saved.translate and not no_translate
     if exclude or not translate:
@@ -147,18 +150,22 @@ def sync(
     no_images: bool = NoImages,
     no_videos: bool = NoVideos,
     no_quotes: bool = NoQuotes,
+    no_replies: bool = NoReplies,
     no_translate: bool = NoTranslate,
 ) -> None:
     """Capture new bookmarks, enrich them, and update the index.
 
-    Runs capture, extract, caption, transcribe, translate, and index. Every
+    Runs capture, replies, extract, caption, transcribe, translate, and index. Every
     stage handles only what is new. A failed stage does not stop the rest, so
     new posts still reach the index; the run exits non-zero at the end. A
     week after the last full walk, the run walks every bookmark on its own.
     """
     try:
         with sync_mod.lock():
-            _sync(full, max_pages, headed, no_articles, no_links, no_images, no_videos, no_quotes, no_translate)
+            _sync(
+                full, max_pages, headed,
+                no_articles, no_links, no_images, no_videos, no_quotes, no_replies, no_translate,
+            )
     except sync_mod.AlreadyRunning as exc:
         console.print(f"[yellow]{exc} `xbm status` shows its progress.[/yellow]")
         raise typer.Exit(1)
@@ -166,7 +173,8 @@ def sync(
 
 def _sync(
     full: bool, max_pages: int, headed: bool,
-    no_articles: bool, no_links: bool, no_images: bool, no_videos: bool, no_quotes: bool, no_translate: bool,
+    no_articles: bool, no_links: bool, no_images: bool, no_videos: bool, no_quotes: bool, no_replies: bool,
+    no_translate: bool,
 ) -> None:
     console.rule(f"[bold]xbm sync {db.now_iso()}")
     sync_mod.record(sync_started_at=db.now_iso(), sync_stage="starting")
@@ -176,11 +184,12 @@ def _sync(
         console.print("[dim]The last full walk was over a week ago, so this one walks every bookmark.[/dim]")
     conn.close()
     exclude, translate = _resolve(
-        no_articles, no_links, no_images, no_videos, no_quotes, no_translate
+        no_articles, no_links, no_images, no_videos, no_quotes, no_replies, no_translate
     )
     kinds = {k for k, source in (("x_article", "article"), ("link", "link")) if source not in exclude}
     stages = [
         ("capture", lambda: _capture(full, max_pages, headed)),
+        ("replies", _replies, "reply_to" not in exclude),
         ("extract", lambda: _extract(kinds), bool(kinds)),
         ("caption", _caption, "image" not in exclude),
         ("transcribe", _transcribe, "video" not in exclude),
@@ -336,6 +345,7 @@ def status() -> None:
         ("Pages", f"{c['pages']:,} readable  [dim]{c['failed_pages']:,} failed[/dim]"),
         ("Captions", f"{c['captioned']:,} / {c['photos']:,} photos"),
         ("Transcripts", f"{c['transcribed']:,} / {c['videos']:,} videos  [dim]{c['with_speech']:,} with speech[/dim]"),
+        ("Replies", f"{c['replied_to']:,} / {c['replies']:,} with the post they answer"),
         ("Translations", f"{c['translated']:,} chunks"),
         ("Index", f"{c['embedded']:,} / {c['chunks']:,} chunks embedded"),
         ("Excluded", f"{excluded}  [dim]{config.SETTINGS_PATH}[/dim]"),
@@ -367,6 +377,33 @@ def _extract(kinds: set[str], limit: int | None = None, retry: bool = False) -> 
     tally = extract_mod.run(conn, jobs, on_progress=on_progress)
     conn.close()
     console.print(f"[green]{tally['ok']:,} extracted[/green] [dim]{tally['failed']:,} failed[/dim]")
+
+
+def _replies(limit: int | None = None, retry: bool = False) -> None:
+    from . import replies as replies_mod
+
+    conn = db.connect()
+    changed = replies_mod.load(conn)
+    if changed:
+        console.print(f"[dim]{changed} replies derived again from their saved answers[/dim]")
+    jobs = replies_mod.pending(conn, retry_failed=retry)
+    if limit:
+        jobs = jobs[:limit]
+    if not jobs:
+        console.print("[green]Every reply has the post it answers.[/green]")
+        conn.close()
+        return
+    console.print(f"[dim]{len(jobs)} replies to fetch the post above from X's public embed endpoint, without the login[/dim]")
+
+    def on_progress(done: int, total: int, job, error: str | None) -> None:
+        mark = f"[red]x {escape(error)}[/red]" if error else "[green]ok[/green]"
+        console.log(f"{done}/{total} {job.tweet_id} replies to {job.parent_id} {mark}")
+
+    try:
+        tally = replies_mod.run(conn, jobs, on_progress=on_progress)
+    finally:
+        conn.close()
+    console.print(f"[green]{tally['ok']:,} fetched[/green] [dim]{tally['failed']:,} failed[/dim]")
 
 
 def _caption(limit: int | None = None, retry: bool = False, use_modal: bool = False) -> None:
@@ -478,6 +515,12 @@ def extract(limit: int = Limit, retry: bool = Retry) -> None:
 
 
 @app.command(rich_help_panel="Pipeline stages")
+def replies(limit: int = Limit, retry: bool = Retry) -> None:
+    """Fetch the post each bookmarked reply answers, from X's public embed endpoint (no login)."""
+    _replies(limit, retry)
+
+
+@app.command(rich_help_panel="Pipeline stages")
 def caption(limit: int = Limit, retry: bool = Retry, use_modal: bool = UseModal) -> None:
     """Caption bookmark photos with a local vision model, or on Modal."""
     _caption(limit, retry, use_modal)
@@ -491,8 +534,8 @@ def transcribe(limit: int = Limit, retry: bool = Retry, use_modal: bool = UseMod
 
 @app.command(rich_help_panel="Pipeline stages")
 def translate() -> None:
-    """Translate foreign chunks into English with Groq. Run `xbm index` after."""
-    _translate(_resolve(False, False, False, False, False, False)[0])
+    """Translate foreign chunks into English in Ollama. Run `xbm index` after."""
+    _translate(_resolve(False, False, False, False, False, False, False)[0])
 
 
 @app.command(rich_help_panel="Pipeline stages")
@@ -503,11 +546,12 @@ def index(
     no_images: bool = NoImages,
     no_videos: bool = NoVideos,
     no_quotes: bool = NoQuotes,
+    no_replies: bool = NoReplies,
     no_translate: bool = NoTranslate,
 ) -> None:
     """Chunk and embed the captured bookmarks."""
     exclude, translate = _resolve(
-        no_articles, no_links, no_images, no_videos, no_quotes, no_translate
+        no_articles, no_links, no_images, no_videos, no_quotes, no_replies, no_translate
     )
     _index(rebuild, exclude, translated=translate)
 
@@ -517,7 +561,7 @@ def search(
     query: list[str] = typer.Argument(..., help="What you are looking for."),
     limit: int = typer.Option(10, "--limit", "-n"),
     author: str = typer.Option(None, "--author", "-a", help="Restrict to one handle."),
-    source: str = typer.Option(None, "--source", help="post, quote, article, link, image, or video."),
+    source: str = typer.Option(None, "--source", help="post, quote, reply_to, article, link, image, or video."),
     after: datetime = typer.Option(None, "--after", formats=["%Y-%m-%d"], help="Posts on or after this date."),
     before: datetime = typer.Option(None, "--before", formats=["%Y-%m-%d"], help="Posts before this date."),
 ) -> None:

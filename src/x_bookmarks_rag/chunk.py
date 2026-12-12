@@ -89,6 +89,8 @@ def chunks_for_row(row: sqlite3.Row, *, skip_article: bool = False) -> list[Chun
 
     add("post", row["text"])
     add("quote", row["quoted_text"])
+    if row["reply_text"]:
+        add("reply_to", f"replying to @{row['reply_author'] or 'unknown'}: {row['reply_text']}")
 
     if row["article_title"] and not skip_article:
         preview = row["article_preview"] or ""

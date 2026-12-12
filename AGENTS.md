@@ -53,6 +53,7 @@ uv run xbm status     # the last sync, coverage per stage, readiness of each ser
 uv run xbm capture    # capture new bookmarks since the watermark
 uv run xbm inspect    # report what the captured data contains
 uv run xbm normalize  # rebuild the DB from raw pages on disk
+uv run xbm replies    # the post each saved reply answers, no login (--limit, --retry)
 uv run xbm extract    # fetch full text behind articles and links
 uv run xbm caption    # gemma4:e4b in Ollama (--limit, --retry, --modal)
 uv run xbm transcribe # MLX Whisper on this Mac (--limit, --retry, --modal)
@@ -66,7 +67,7 @@ uv run xbm schedule   # print a launchd job for a daily sync
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as data/ (--replace)
 
-uv run pytest -q      # 189 tests, all offline, ~2s
+uv run pytest -q      # 209 tests, all offline, ~2s
 ```
 
 Ollama must be running, with `embeddinggemma` and `gemma4:e4b` pulled.
@@ -111,6 +112,7 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
 | `caption.py` | Captions photos in Ollama, or in a Modal app (vLLM on one H100). |
 | `transcribe.py` | Whisper through MLX behind a voice detector, or a Modal app (faster-whisper on up to 8 L4s). Writes `documents` rows. |
 | `translate.py` | Picks foreign chunks, translates them in Ollama, caches by text hash. |
+| `replies.py` | Fetches the post each bookmarked reply answers from X's public embed endpoint, with no cookies. Saves X's answer to `data/raw/replies/`. |
 | `chunk.py` | Turns rows, documents, and captions into embeddable pieces. |
 | `embed.py` | Ollama calls. Asymmetric prefixes (§6, lesson 13). |
 | `index.py` | Builds `chunks`, `chunk_vec`, `chunk_fts`. Owns the vec0 connection. |
@@ -143,9 +145,10 @@ All tables live in `db.py`. `data/bookmarks.db`, WAL mode, `busy_timeout=30000`.
 | `links` | `(tweet_id, url)` PK, `domain`, `title`, `description`, `from_card`. |
 | `documents` | `url` PK, `kind` (x_article/link/video), `tweet_id` (NULL for links), `title`, `body` (**HTML**), `word_count`, `attempts`, `error`. |
 | `bookmark_documents` | View: which documents each bookmark has. A linked page belongs to **every** bookmark that links it, through `links`. Read documents through this, never `documents.tweet_id`. |
+| `replies` | `tweet_id` PK (the bookmarked reply), `parent_id` (filled by normalize from `in_reply_to_status_id_str`), `author`, `text`, `attempts`, `error`. No FK: normalize must never cascade fetched text away. |
 | `captions` | `media_key` PK, `text`, `model`, `attempts`, `error`. No FK to `media`: `replace_media` deletes and reinserts on every normalize. |
 | `translations` | `hash` PK (of the original chunk text), `source_text`, `text` (NULL = already English), `model`. |
-| `chunks` | `id`, `tweet_id`, `source` (post/quote/article/link/image/video), `ref`, `position`, `title`, `text`, `source_text`, `lang`, `hash`. |
+| `chunks` | `id`, `tweet_id`, `source` (post/quote/reply_to/article/link/image/video), `ref`, `position`, `title`, `text`, `source_text`, `lang`, `hash`. |
 | `chunk_vec` | vec0 virtual table, `FLOAT[768]`. |
 | `chunk_fts` | fts5 external-content table over `chunks.text`, Porter stemmed. |
 | `sync_state` | `watermark` = highest `sort_index` seen. `last_sync_at` (last clean capture), `last_full_at`, and the current run: `sync_started_at`, `sync_stage`, `sync_finished_at`, `sync_failed`. |
@@ -270,6 +273,19 @@ reranker that understands short social posts, not web passages.
 whisper"). Parakeet and Cohere Transcribe 2 score better on public tests, but
 only 175 clips here hold speech, and the 8 video eval queries cannot show a
 gain. Parakeet Unified is also English-only and has no Python MLX loader.
+
+**A saved reply carries the post it answers, fetched without the login**
+(owner, 2026-12-11, after parking thread capture: "sure fix this"). 140 of
+1,753 bookmarks are replies, and many say nothing alone: one is just
+"@the_P_God https://AnywhereButDenver.com". `replies.py` reads the parent
+from X's public embed endpoint (`cdn.syndication.twimg.com/tweet-result`),
+which sends no cookies, so the account is never at risk. The first run took
+140 requests at 1 to 2 s with no refusal: 139 parents, 1 deleted. The
+endpoint cuts a long post to about 275 characters (25 of 138 parents) and
+returns no replies, so the thread below a post still needs the parked
+branch. Indexed as source `reply_to`: known-item R@1 0.732 to 0.714 (one
+link query swapped with a near duplicate, inside the noise), graded nDCG@10
+0.686 to 0.685, and a query about the parent's words finds the reply first.
 
 **YouTube speech is not captured.** yt-dlp got HTTP 429 fetching captions on the
 first request, so a fix needs more than a caption fetch.
@@ -437,7 +453,6 @@ Each of these cost real time. Do not rediscover them.
     compact JSON, not the indented text block the SDK also sends. Measure a
     response with `model.model_dump_json()`; whitespace costs nothing, every
     field and null does.
-
 37. **Only `legacy.full_text` is HTML-escaped.** A scan of all 489 raw pages
     found entities in 842 `full_text` values and a bare `&` in none, while
     `note_tweet` text, article titles, cards, names, and bios carry bare `&`.
@@ -447,11 +462,15 @@ Each of these cost real time. Do not rediscover them.
     captured before an un-bookmark still lists the post. `upsert_bookmark`
     clears `removed_at` only when the page is newer than the removal; a
     rebuild on 2026-12-11 had brought 10 removed bookmarks back.
+39. **X's embed endpoint answers `{}` with HTTP 200 when `token` is missing.**
+    Any value works; `replies.token` computes the one react-tweet sends. Check
+    the body, not the status: an empty answer is a failure, never "fetched".
+
 ---
 
 ## 7. The CLI
 
-- `xbm sync` runs capture, extract, caption, transcribe, translate, index. A
+- `xbm sync` runs capture, replies, extract, caption, transcribe, translate, index. A
   failed stage does not stop the rest; the run exits non-zero at the end.
   Each stage is a `_stage()` function in `cli.py` that its own command and
   `sync` both call.
@@ -540,7 +559,7 @@ a way to know that deeper exists.
 
 2. **`get_bookmark(tweet_ids)`**
    Takes up to 50 IDs in one call and returns them in order, with the unknown
-   ones under `missing`. Per bookmark: full post text, quoted post, `author`
+   ones under `missing`. Per bookmark: full post text, quoted post, `reply_to` (the post it answers), `author`
    and `author_name`, date, links (url, title, description), media (kind, url,
    alt text, duration, `caption`), and `documents`: what `read_document` can
    read, with title and word count. Avatars, thumbnails, sizes, bitrates and
@@ -586,7 +605,7 @@ not merge it or open post pages with the session without the owner's say.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 189 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 209 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

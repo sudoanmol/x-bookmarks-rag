@@ -45,8 +45,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
 
 BOOKMARK_SQL = """
 SELECT b.tweet_id, b.text, b.quoted_text, b.lang, b.article_title, b.article_preview,
-       a.screen_name
+       a.screen_name, r.author AS reply_author, r.text AS reply_text
 FROM bookmarks b LEFT JOIN authors a USING(author_id)
+LEFT JOIN replies r ON r.tweet_id = b.tweet_id AND r.error IS NULL
 WHERE b.removed_at IS NULL
 """
 

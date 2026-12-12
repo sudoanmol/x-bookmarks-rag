@@ -126,6 +126,19 @@ CREATE VIEW IF NOT EXISTS bookmark_documents AS
     UNION
     SELECT tweet_id, url FROM links;
 
+-- The post a bookmarked reply answers. normalize fills parent_id from the
+-- raw pages; replies.py fills the rest from X's public embed endpoint.
+-- No FK to bookmarks, so a rebuild never cascades away fetched text.
+CREATE TABLE IF NOT EXISTS replies (
+    tweet_id   TEXT PRIMARY KEY,
+    parent_id  TEXT NOT NULL,
+    author     TEXT,
+    text       TEXT,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    error      TEXT,
+    updated_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS captions (
     media_key  TEXT PRIMARY KEY,
     text       TEXT NOT NULL DEFAULT '',
@@ -256,6 +269,17 @@ def upsert_bookmark(conn: sqlite3.Connection, bm: dict, seen_at: str | None = No
                                    THEN bookmarks.removed_at END
         """,
         {**bm, "now": seen_at or now_iso()},
+    )
+
+
+def set_reply_parent(conn: sqlite3.Connection, tweet_id: str, parent_id: str) -> None:
+    """Record which post a bookmarked reply answers. Fetched text is kept."""
+    conn.execute(
+        """
+        INSERT INTO replies(tweet_id, parent_id) VALUES(?, ?)
+        ON CONFLICT(tweet_id) DO UPDATE SET parent_id = excluded.parent_id
+        """,
+        (tweet_id, parent_id),
     )
 
 

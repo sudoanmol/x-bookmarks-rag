@@ -8,6 +8,10 @@ screenshot of a config, the hour-long podcast clip, the thread in Japanese.
 This tool captures all of it and makes it searchable:
 
 - **Posts and quoted posts**, captured from your own logged-in browser.
+- **The post a saved reply answers**, so "this is the right call" is found
+  by what it was about. It comes from X's public embed endpoint, without
+  your login. A long one is cut to about 275 characters, and the thread
+  below a post is not captured.
 - **Linked pages and X Articles**, rendered in a real browser and reduced to
   readable text.
 - **Photos**, captioned and OCR'd by a vision model, so text inside a
@@ -37,6 +41,8 @@ These gaps are on purpose. Daily use does not need them.
 flowchart TD
     X["x.com/i/bookmarks<br/>(your browser session)"] -->|"capture: GraphQL responses"| RAW[("data/raw/<br/>raw JSON pages")]
     RAW -->|normalize| DB[("SQLite<br/>bookmarks · authors · media · links")]
+    DB -->|"replies<br/>public embed endpoint, no login"| REP[("replies<br/>the post each reply answers")]
+    REP --> CHUNK
 
     DB -->|"extract<br/>Playwright + Defuddle"| DOCS[("documents<br/>pages · X Articles")]
     DB -->|"caption<br/>gemma4 via Ollama"| CAP[("captions<br/>photo text + description")]
@@ -64,6 +70,7 @@ Every stage runs on your machine, and none needs an API key.
 | Stage | Runs on |
 | --- | --- |
 | capture, normalize, extract | Playwright |
+| replies | X's public embed endpoint (`cdn.syndication.twimg.com`), no login |
 | caption, translate | `gemma4:e4b` in Ollama |
 | transcribe | Whisper `large-v3-turbo` through MLX |
 | embed, index, search | `embeddinggemma` in Ollama |
@@ -163,7 +170,7 @@ the stage that produces it. Save your choice in
 `~/.config/x-bookmarks/config.toml`:
 
 ```toml
-exclude = ["video", "quote"]   # any of: article, link, image, video, quote
+exclude = ["video", "quote"]   # any of: article, link, image, video, quote, reply_to
 translate = true               # false indexes foreign text as written
 ```
 
@@ -182,6 +189,7 @@ xbm index --no-links
 | `--no-images` | photo captions and OCR |
 | `--no-videos` | video transcripts |
 | `--no-quotes` | quoted posts |
+| `--no-replies` | the post each saved reply answers |
 | `--no-translate` | translation; foreign text is indexed as written |
 
 Leaving something out removes it from the index but keeps it in the database.
@@ -236,7 +244,7 @@ has a database, `xbm restore` stops; `--replace` moves it to
 | --- | --- |
 | `search_bookmarks(query, limit, author, source, after, before, saved_after)` | One hit per bookmark: the post text, the title of the page it matched, and a snippet of its best passage, with how it matched, `chunk_count` and `word_count` so the caller knows when there is more to read, the original of a translated passage, and `last_sync` so the caller knows how fresh the index is. |
 | `list_bookmarks(limit, offset, author, source, after, before, saved_after)` | Bookmarks without a query, newest saved first. |
-| `get_bookmark(tweet_ids)` | For up to 50 bookmarks in one call: full post, quoted post, author, links, media with captions, and the documents `read_document` can read. Never document bodies. |
+| `get_bookmark(tweet_ids)` | For up to 50 bookmarks in one call: full post, quoted post, the post it replies to, author, links, media with captions, and the documents `read_document` can read. Never document bodies. |
 | `read_document(tweet_id_or_url, query, offset, position)` | The page or transcript behind a bookmark. With `query`, the best passages inside it. With `position`, that passage and its neighbours. Otherwise, bounded pages with `has_more`. |
 | `sync_bookmarks()` | Starts `xbm sync` in the background and returns at once. |
 | `sync_status()` | Whether a sync is running, how the last one ended and why, coverage counts, and which services are ready. |

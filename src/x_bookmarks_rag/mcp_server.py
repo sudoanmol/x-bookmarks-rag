@@ -20,9 +20,10 @@ PAGE_CHARS = 12_000
 PASSAGE_LIMIT = 5
 LIST_TEXT_CHARS = 280
 
-Source = Literal["post", "quote", "article", "link", "image", "video"]
+Source = Literal["post", "quote", "reply_to", "article", "link", "image", "video"]
 SOURCES = (
     "post: the bookmarked post's own text. quote: the post it quotes. "
+    "reply_to: the post a bookmarked reply answers (a long one cut to about 275 characters). "
     "article: an X Article (long-form post). link: a page the post links to, "
     "extracted in full. image: a photo's OCR text and description. "
     "video: a video's spoken words, with [m:ss] timestamps."
@@ -79,7 +80,7 @@ class BookmarkList(BaseModel):
     next_offset: int | None
 
 
-class QuotedPost(BaseModel):
+class Post(BaseModel):
     tweet_id: str | None
     text: str
 
@@ -113,7 +114,9 @@ class Bookmark(BaseModel):
     author_name: str | None
     created_at: str | None
     text: str
-    quoted_post: QuotedPost | None
+    quoted_post: Post | None
+    # The post this bookmark replies to, when it is a reply.
+    reply_to: Post | None
     links: list[Link]
     media: list[Media]
     # What read_document can read for this bookmark.
@@ -171,12 +174,12 @@ class SyncStarted(BaseModel):
 server = MCPServer(
     "x-bookmarks",
     description=(
-        "Search and read the owner's X bookmarks: posts, quoted posts, linked pages, "
+        "Search and read the owner's X bookmarks: posts, quoted posts, the posts replies answer, linked pages, "
         "X Articles, photo text, and video transcripts."
     ),
     instructions=(
-        "The corpus is the owner's X bookmarks. Beyond post text it holds the full text of "
-        "linked pages and X Articles, OCR text and descriptions of photos, and timestamped "
+        "The corpus is the owner's X bookmarks. Beyond post text it holds the post a saved "
+        "reply answers, the full text of linked pages and X Articles, OCR text and descriptions of photos, and timestamped "
         "transcripts of videos. Foreign text is indexed in English; best_source_text and "
         "source_text hold the original.\n"
         "1. search_bookmarks finds bookmarks. It returns one snippet per bookmark, cut from "
@@ -185,11 +188,11 @@ server = MCPServer(
         "2. list_bookmarks browses without a query, newest saved first, with the same filters.\n"
         "Each hit carries the post text (trimmed) and the title of the page, article, or video "
         "its snippet came from, which is often enough to know what the bookmark is.\n"
-        "3. get_bookmark returns the full post, quoted post, links, media with captions, and the "
+        "3. get_bookmark returns the full post, quoted post, the post it replies to, links, media with captions, and the "
         "documents read_document can read. Pass every ID you need in one call.\n"
         "4. read_document reads the page or transcript behind a bookmark. For a hit from an "
         "article, link, or video, pass best_ref and best_position to read that whole passage "
-        "and its neighbours; for a post, quote, or image hit, get_bookmark has the full text. "
+        "and its neighbours; for a post, quote, reply_to, or image hit, get_bookmark has the full text. "
         "A hit whose chunk_count is above 1 or whose word_count is large "
         "holds more: call it with a query to get the best passages inside, or page through "
         "with offset. Never page through a long document when a query would do.\n"
@@ -317,9 +320,10 @@ def get_bookmark(
         rows = conn.execute(
             f"""
             SELECT b.tweet_id, b.url, b.text, b.created_at, b.quoted_tweet_id, b.quoted_text,
-                   a.screen_name, a.name
+                   a.screen_name, a.name, r.parent_id, r.author AS reply_author, r.text AS reply_text
             FROM bookmarks b
             LEFT JOIN authors a USING(author_id)
+            LEFT JOIN replies r ON r.tweet_id = b.tweet_id AND r.error IS NULL
             WHERE b.tweet_id IN ({placeholders}) AND b.removed_at IS NULL
             """,
             ids,
@@ -365,8 +369,12 @@ def get_bookmark(
                 created_at=row["created_at"],
                 text=row["text"],
                 quoted_post=(
-                    QuotedPost(tweet_id=row["quoted_tweet_id"], text=row["quoted_text"])
+                    Post(tweet_id=row["quoted_tweet_id"], text=row["quoted_text"])
                     if row["quoted_text"] else None
+                ),
+                reply_to=(
+                    Post(tweet_id=row["parent_id"], text=f"@{row['reply_author'] or 'unknown'}: {row['reply_text']}")
+                    if row["reply_text"] else None
                 ),
                 links=[Link(**item) for item in owned(links, row["tweet_id"])],
                 media=[Media(**item) for item in owned(media, row["tweet_id"])],

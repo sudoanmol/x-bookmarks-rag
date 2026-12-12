@@ -166,6 +166,8 @@ def coverage(conn: sqlite3.Connection) -> dict[str, int]:
         "videos": count(f"SELECT COUNT(*) FROM media m {live} AND m.kind = 'video'"),
         "transcribed": count("SELECT COUNT(*) FROM documents WHERE kind = 'video' AND error IS NULL"),
         "with_speech": count("SELECT COUNT(*) FROM documents WHERE kind = 'video' AND word_count > 0"),
+        "replies": count(f"SELECT COUNT(*) FROM replies r {live}"),
+        "replied_to": count(f"SELECT COUNT(*) FROM replies r {live} AND r.text IS NOT NULL AND r.error IS NULL"),
         "translated": count("SELECT COUNT(*) FROM translations WHERE text IS NOT NULL"),
         "chunks": count("SELECT COUNT(*) FROM chunks"),
         "embedded": count("SELECT COUNT(*) FROM chunk_vec"),
