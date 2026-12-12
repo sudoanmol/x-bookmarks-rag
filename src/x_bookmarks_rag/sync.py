@@ -115,7 +115,24 @@ def services() -> dict[str, str]:
     out["ffmpeg"] = "ready" if shutil.which("ffprobe") else "missing: `brew install ffmpeg` (transcribe)"
     modal = (Path.home() / ".modal.toml").exists() or bool(os.environ.get("MODAL_TOKEN_ID"))
     out["modal"] = "ready" if modal else "not set up: only `--modal` backfills need it (`modal setup`)"
+    out["backup"] = _backup()
     return out
+
+
+def _backup() -> str:
+    """Whether the backup command can run, and whether its last run failed."""
+    from . import backup
+
+    try:
+        problem = backup.check(config.settings().backup)
+    except ValueError as exc:
+        return str(exc)
+    if problem != "ready":
+        return problem
+    conn = db.connect()
+    error = db.get_state(conn, "backup_error")
+    conn.close()
+    return f"failed last time: {error}" if error else "ready"
 
 
 def _browser() -> str:

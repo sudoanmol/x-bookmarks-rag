@@ -187,6 +187,47 @@ xbm index --no-links
 Leaving something out removes it from the index but keeps it in the database.
 Include it again and the next `xbm index` brings it back.
 
+## Back up your data
+
+Most of `data/` can be rebuilt, but not all of it. X stops returning a bookmark
+once you remove it, so `data/raw` holds the only copy of what you un-bookmarked.
+The database holds captions, transcripts, and translations that took compute
+to make.
+
+Name any backup command in `~/.config/x-bookmarks/config.toml`. After every
+successful sync, `xbm sync` makes a consistent copy of the database and runs
+the command with the paths to save added to the end. With no command set,
+nothing is backed up.
+
+With [restic](https://restic.net) to an external disk:
+
+```toml
+backup = ["restic", "-r", "/Volumes/Backup/x-bookmarks", "backup"]
+```
+
+Or to S3, R2, or any S3-compatible bucket. Put `RESTIC_PASSWORD` and the
+bucket's keys in the environment, or in a small wrapper script you name here
+instead:
+
+```toml
+backup = ["restic", "-r", "s3:https://<endpoint>/<bucket>", "backup"]
+```
+
+Run `restic init` once with the same `-r` first. `xbm backup` runs a backup
+now, and `xbm status` shows whether the last one failed.
+
+To get your data back, on this Mac or a new one, restore the backup into any
+folder with your tool, then install it:
+
+```sh
+restic -r /Volumes/Backup/x-bookmarks restore latest --target ~/restore
+xbm restore ~/restore             # finds the database, raw pages, and eval set inside
+```
+
+Search works at once: the database holds the embeddings. If `data/` already
+has a database, `xbm restore` stops; `--replace` moves it to
+`data/replaced-<time>/` first, so nothing is deleted.
+
 ## Use it from a coding agent (MCP)
 
 `xbm-mcp` is a stdio MCP server with six tools:

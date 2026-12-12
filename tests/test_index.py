@@ -26,7 +26,6 @@ def fake_vector(text: str) -> list[float]:
 def indexed(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(config, "RAW_DIR", tmp_path / "data" / "raw")
-    monkeypatch.setattr(config, "MEDIA_DIR", tmp_path / "data" / "media")
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "data" / "bookmarks.db")
     monkeypatch.setattr(config, "CONFIG_DIR", tmp_path / "cfg")
     monkeypatch.setattr(config, "STATE_PATH", tmp_path / "cfg" / "state.json")

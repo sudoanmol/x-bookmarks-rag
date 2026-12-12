@@ -61,8 +61,10 @@ uv run xbm index      # chunk and embed  (--rebuild, --no-* exclusions)
 uv run xbm search "..."  # hybrid search  (-n, --author, --source)
 uv run xbm eval       # score search against data/eval.tsv
 uv run xbm schedule   # print a launchd job for a daily sync
+uv run xbm backup     # run the backup command from config.toml now
+uv run xbm restore <folder>  # install a restored backup as data/ (--replace)
 
-uv run pytest -q      # 155 tests, all offline, ~2s
+uv run pytest -q      # 170 tests, all offline, ~2s
 ```
 
 Ollama must be running, with `embeddinggemma` and `gemma4:e4b` pulled.
@@ -380,13 +382,24 @@ Each of these cost real time. Do not rediscover them.
   stage and dropped from the index (vectors too), but stays in the database.
 - **Caption and transcribe never retry failures on their own**; only `--retry`
   does. The usual failure is media deleted at X, which fails again.
-- **Every successful sync backs up `data/`.** `backup.run()` copies the live
-  database with `sqlite3 .backup` to `~/.cache/x-bookmarks/bookmarks.db` (a
-  plain copy of a WAL file can be torn), then runs
-  `~/.local/bin/backup backup --tag x-bookmarks` over that copy,
-  `data/media`, `data/raw` and `data/eval.tsv`. Restic exit 3 means the
-  snapshot was saved. Nothing is pruned, and a backup failure is logged
-  without failing the sync.
+- **A successful sync runs the user's backup command, if one is set.**
+  `backup = [...]` in `config.toml` names any tool (restic in the README).
+  `backup.run()` copies the live database with SQLite's backup API to
+  `~/.cache/x-bookmarks/bookmarks.db` (a plain copy of a WAL file can be torn),
+  then runs the command with that copy, `data/raw` and `data/eval.tsv` added to
+  the end. Any non-zero exit is a failure: it is logged without failing the
+  sync, stored as `backup_error` in `sync_state`, and shown by `xbm status`
+  and `sync_status`. `xbm backup` runs it on demand. The owner's command is
+  `~/.local/bin/backup backup --tag x-bookmarks`, a restic wrapper for an
+  encrypted repo in R2; keep anything personal like that out of the repo.
+- **`xbm restore <folder>` puts a backup back.** The user restores with their
+  tool first; restic keeps absolute paths, so the files are found by name
+  (`bookmarks.db`, `data/raw`, `data/eval.tsv`). It never deletes:
+  `--replace` moves today's files to `data/replaced-<time>/`. The database
+  holds the embeddings, so no reindex follows. Tested on 2026-12-11 against
+  the real R2 snapshot: every count matched and search returned the same hits.
+  Several machines share one copy by reaching one host's `xbm-mcp` (an MCP
+  gateway, or `ssh <host> xbm-mcp`), not by syncing backups between them.
 - **Progress is timestamped lines from `console.log`, not spinners.** A spinner
   shows only the latest item and leaves no record of what failed.
 
@@ -474,7 +487,7 @@ owner's decision.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 155 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 170 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

@@ -22,7 +22,6 @@ EXCLUDABLE = ("article", "link", "image", "video", "quote")
 
 DATA_DIR = Path(os.environ.get("XBM_DATA_DIR", PROJECT_ROOT / "data"))
 RAW_DIR = DATA_DIR / "raw"
-MEDIA_DIR = DATA_DIR / "media"
 DB_PATH = DATA_DIR / "bookmarks.db"
 SYNC_LOG = DATA_DIR / "sync.log"
 SYNC_LOCK = DATA_DIR / "sync.lock"
@@ -40,7 +39,7 @@ def ensure_dirs() -> None:
     """Create the data and config directories with safe permissions."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     CONFIG_DIR.chmod(0o700)
-    for directory in (DATA_DIR, RAW_DIR, MEDIA_DIR):
+    for directory in (DATA_DIR, RAW_DIR):
         directory.mkdir(parents=True, exist_ok=True)
 
 
@@ -48,6 +47,9 @@ def ensure_dirs() -> None:
 class Settings:
     exclude: frozenset[str] = frozenset()
     translate: bool = True
+    # The backup command, run after a good sync with the paths to save added.
+    # Empty means no backup.
+    backup: tuple[str, ...] = ()
 
 
 def settings() -> Settings:
@@ -61,4 +63,13 @@ def settings() -> Settings:
         raise ValueError(
             f"{SETTINGS_PATH}: unknown exclude {sorted(unknown)}. Choose from {list(EXCLUDABLE)}."
         )
-    return Settings(exclude=exclude, translate=bool(raw.get("translate", True)))
+    backup = raw.get("backup", [])
+    if not isinstance(backup, list) or not all(isinstance(part, str) for part in backup):
+        raise ValueError(
+            f'{SETTINGS_PATH}: backup must be a list of strings, such as ["restic", "-r", "/path/to/repo", "backup"].'
+        )
+    return Settings(
+        exclude=exclude,
+        translate=bool(raw.get("translate", True)),
+        backup=tuple(os.path.expanduser(part) for part in backup),
+    )

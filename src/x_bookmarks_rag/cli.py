@@ -214,9 +214,58 @@ def _sync(
 
 
 def _backup() -> None:
+    """Run the backup command from config.toml, if there is one, and record how it went."""
     from . import backup as backup_mod
 
-    console.log(f"[dim]backup: {backup_mod.run()}[/dim]")
+    command = config.settings().backup
+    if not command:
+        return
+    try:
+        summary = backup_mod.run(command)
+    except Exception as exc:
+        sync_mod.record(backup_error=f"{type(exc).__name__}: {exc}"[:300])
+        raise
+    sync_mod.record(backup_at=db.now_iso(), backup_error="")
+    console.log(f"[dim]backup: {summary}[/dim]")
+
+
+@app.command(rich_help_panel="Maintenance")
+def backup() -> None:
+    """Back up the database, raw pages, and eval set now, with the `backup` command in config.toml."""
+    if not config.settings().backup:
+        console.print(
+            f"[yellow]No backup command is set. Add one to {config.SETTINGS_PATH}, such as\n"
+            'backup = ["restic", "-r", "/path/to/repo", "backup"][/yellow]'
+        )
+        raise typer.Exit(1)
+    try:
+        with sync_mod.lock():
+            _backup()
+    except sync_mod.AlreadyRunning as exc:
+        console.print(f"[yellow]{exc} It backs up when it finishes.[/yellow]")
+        raise typer.Exit(1)
+    except Exception as exc:
+        console.print(f"[red]backup failed: {type(exc).__name__}: {exc}[/red]")
+        raise typer.Exit(1)
+
+
+@app.command(rich_help_panel="Maintenance")
+def restore(
+    source: Path = typer.Argument(..., exists=True, file_okay=False, help="A folder a backup was restored into."),
+    replace: bool = typer.Option(False, "--replace", help="Move today's data aside to data/replaced-<time>/ first."),
+) -> None:
+    """Install a restored backup as data/. Restore it with your backup tool first."""
+    from . import backup as backup_mod
+
+    try:
+        with sync_mod.lock():
+            aside = backup_mod.restore(source, replace=replace)
+    except (sync_mod.AlreadyRunning, RuntimeError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+    if aside:
+        console.print(f"[dim]Today's data moved to {aside}[/dim]")
+    console.print(f"[green]Restored into {config.DATA_DIR}.[/green] `xbm status` shows what it holds.")
 
 
 @app.command(rich_help_panel="Pipeline stages")

@@ -39,7 +39,6 @@ def _sort_index(tweet_id: str) -> str:
 def mcp_index(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(config, "RAW_DIR", tmp_path / "data" / "raw")
-    monkeypatch.setattr(config, "MEDIA_DIR", tmp_path / "data" / "media")
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "data" / "bookmarks.db")
     monkeypatch.setattr(config, "SYNC_LOG", tmp_path / "data" / "sync.log")
     monkeypatch.setattr(config, "SYNC_LOCK", tmp_path / "data" / "sync.lock")

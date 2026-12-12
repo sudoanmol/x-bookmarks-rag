@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from typer.testing import CliRunner
 
@@ -21,7 +23,7 @@ def data_dir(tmp_path, monkeypatch):
     """Keep the DB, the sync lock, and the sync log out of the real data/."""
     data = tmp_path / "data"
     for name, path in {
-        "DATA_DIR": data, "RAW_DIR": data / "raw", "MEDIA_DIR": data / "media",
+        "DATA_DIR": data, "RAW_DIR": data / "raw",
         "DB_PATH": data / "bookmarks.db", "SYNC_LOG": data / "sync.log", "SYNC_LOCK": data / "sync.lock",
     }.items():
         monkeypatch.setattr(config, name, path)
@@ -176,3 +178,133 @@ def test_only_a_finished_full_walk_marks_removals(data_dir, monkeypatch, tmp_pat
     cli._capture(full=True, max_pages=0, headed=False)
     assert len(calls) == marked
     assert (db.get_state(db.connect(), "last_full_at") is not None) == bool(marked)
+
+
+def test_settings_read_the_backup_command(settings_file):
+    settings_file.write_text('backup = ["~/bin/backup", "backup", "--tag", "x"]\n')
+    assert config.settings().backup == (str(Path.home() / "bin/backup"), "backup", "--tag", "x")
+
+
+def test_settings_reject_a_backup_command_given_as_one_string(settings_file):
+    settings_file.write_text('backup = "restic backup"\n')
+    with pytest.raises(ValueError, match="list of strings"):
+        config.settings()
+
+
+@pytest.fixture
+def backup_env(data_dir, tmp_path, monkeypatch):
+    from x_bookmarks_rag import backup
+
+    conn = db.connect()
+    db.set_state(conn, "watermark", "42")
+    conn.commit()
+    conn.close()
+    (data_dir / "raw").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(backup, "STAGE", tmp_path / "stage" / "bookmarks.db")
+    return backup
+
+
+def test_a_backup_saves_a_copy_of_the_db_and_the_raw_pages(backup_env, data_dir, tmp_path):
+    import sqlite3
+
+    args = tmp_path / "args"
+    script = tmp_path / "fake-backup"
+    script.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {args}\necho "snapshot 1a2b saved"\n')
+    script.chmod(0o755)
+
+    assert backup_env.run((str(script), "backup")) == "snapshot 1a2b saved"
+    # eval.tsv does not exist here, so it is not passed.
+    assert args.read_text().splitlines() == ["backup", str(backup_env.STAGE), str(data_dir / "raw")]
+    copy = sqlite3.connect(backup_env.STAGE)
+    assert copy.execute("SELECT value FROM sync_state WHERE key = 'watermark'").fetchone() == ("42",)
+
+
+def test_a_failing_backup_command_raises_its_last_error_line(backup_env, tmp_path):
+    script = tmp_path / "fake-backup"
+    script.write_text('#!/bin/sh\necho "connecting" >&2\necho "repository not found" >&2\nexit 1\n')
+    script.chmod(0o755)
+    with pytest.raises(RuntimeError, match="repository not found"):
+        backup_env.run((str(script),))
+
+
+def test_status_shows_a_backup_that_failed_last_time(backup_env, settings_file, monkeypatch):
+
+    settings_file.write_text('backup = ["false"]\n')
+    assert sync_mod._backup() == "ready"
+    with pytest.raises(RuntimeError):
+        cli._backup()
+    assert sync_mod._backup().startswith("failed last time")
+
+
+def test_backup_is_off_until_configured(settings_file, data_dir):
+
+    assert sync_mod._backup().startswith("off")
+    result = CliRunner().invoke(cli.app, ["backup"])
+    assert result.exit_code == 1
+    assert "No backup command is set" in result.output
+
+
+@pytest.fixture
+def restored(tmp_path):
+    """A folder laid out the way `restic restore --target` leaves it: absolute paths inside."""
+    import sqlite3
+
+    root = tmp_path / "restore"
+    db_file = root / "Users/me/.cache/x-bookmarks/bookmarks.db"
+    raw = root / "Users/me/x-bookmarks-rag/data/raw/20260825T194517Z"
+    db_file.parent.mkdir(parents=True)
+    raw.mkdir(parents=True)
+    (raw / "page-0001.json").write_text("{}")
+    (raw.parent.parent / "eval.tsv").write_text("query\t1\tpost\n")
+    conn = sqlite3.connect(db_file)
+    conn.execute("CREATE TABLE marker (value TEXT)")
+    conn.execute("INSERT INTO marker VALUES ('restored')")
+    conn.commit()
+    conn.close()
+    return root
+
+
+def _marker(path):
+    import sqlite3
+
+    return sqlite3.connect(path).execute("SELECT value FROM marker").fetchone()[0]
+
+
+def test_restore_installs_a_backup_into_an_empty_data_dir(restored, data_dir):
+    result = CliRunner().invoke(cli.app, ["restore", str(restored)])
+    assert result.exit_code == 0, result.output
+    assert _marker(config.DB_PATH) == "restored"
+    assert (config.RAW_DIR / "20260825T194517Z" / "page-0001.json").exists()
+    assert (data_dir / "eval.tsv").read_text() == "query\t1\tpost\n"
+
+
+def test_restore_never_overwrites_todays_data_without_replace(restored, data_dir):
+    db.connect().close()
+    result = CliRunner().invoke(cli.app, ["restore", str(restored)])
+    assert result.exit_code == 1
+    assert "--replace" in result.output
+    assert not list(data_dir.glob("replaced-*"))
+
+
+def test_restore_with_replace_moves_todays_data_aside(restored, data_dir):
+    conn = db.connect()
+    db.set_state(conn, "watermark", "today")
+    conn.commit()
+    conn.close()
+    (config.RAW_DIR / "today").mkdir(parents=True)
+
+    result = CliRunner().invoke(cli.app, ["restore", str(restored), "--replace"])
+    assert result.exit_code == 0, result.output
+    assert _marker(config.DB_PATH) == "restored"
+    [aside] = data_dir.glob("replaced-*")
+    assert (aside / "raw" / "today").is_dir()
+    import sqlite3
+
+    old = sqlite3.connect(aside / "bookmarks.db")
+    assert old.execute("SELECT value FROM sync_state WHERE key = 'watermark'").fetchone() == ("today",)
+
+
+def test_restore_refuses_a_folder_without_a_backup(tmp_path, data_dir):
+    result = CliRunner().invoke(cli.app, ["restore", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "expected one bookmarks.db" in result.output
