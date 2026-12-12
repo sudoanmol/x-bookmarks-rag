@@ -294,3 +294,31 @@ def test_eval_scores_ranks():
     from x_bookmarks_rag import evaluate
 
     assert evaluate.score([1, 5, None, 2]) == {"n": 4, "r@1": 0.25, "r@5": 0.75, "mrr": (1 + 0.2 + 0.5) / 4}
+
+
+@pytest.mark.parametrize(
+    ("quoted", "reply_author", "expected"),
+    [
+        ("@bob: the claim", "bob", ["@alice: quoting @bob: the claim", "@alice: replying to @bob: the question"]),
+        # Their own post: said once, not "@alice: @alice:".
+        ("@alice: the claim", "alice",
+         ["@alice: quoting their own post: the claim", "@alice: replying to their own post: the question"]),
+    ],
+)
+def test_quote_and_reply_chunks_name_the_other_author(quoted, reply_author, expected):
+    row = {
+        "tweet_id": "1", "text": "", "quoted_text": quoted, "lang": "en", "article_title": None,
+        "article_preview": None, "screen_name": "alice", "reply_author": reply_author, "reply_text": "the question",
+    }
+    assert [c.text for c in chunk_mod.chunks_for_row(row)] == expected
+
+
+def test_every_piece_of_a_long_quote_names_its_author():
+    row = {
+        "tweet_id": "1", "text": "", "quoted_text": "@bob: " + "word " * 2_000, "lang": "en",
+        "article_title": None, "article_preview": None, "screen_name": "alice",
+        "reply_author": None, "reply_text": None,
+    }
+    pieces = chunk_mod.chunks_for_row(row)
+    assert len(pieces) > 1
+    assert all(p.text.startswith("@alice: quoting @bob: word") for p in pieces)

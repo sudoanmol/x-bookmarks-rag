@@ -70,7 +70,7 @@ def chunks_for_row(row: sqlite3.Row, *, skip_article: bool = False) -> list[Chun
     handle = f"@{row['screen_name']}" if row["screen_name"] else "@unknown"
     out: list[Chunk] = []
 
-    def add(source: str, text: str, ref: str | None = None) -> None:
+    def add(source: str, text: str, ref: str | None = None, lead: str = "") -> None:
         text = (text or "").strip()
         if not text:
             return
@@ -81,16 +81,24 @@ def chunks_for_row(row: sqlite3.Row, *, skip_article: bool = False) -> list[Chun
                     source=source,
                     ref=ref,
                     position=len(out),
-                    # The handle rides along so "what did X say about Y" works.
-                    text=f"{handle}: {piece}",
+                    # The handle rides along so "what did X say about Y" works,
+                    # and the lead on every piece says whose words follow.
+                    text=f"{handle}: {lead}{piece}",
                     lang=row["lang"],
                 )
             )
 
     add("post", row["text"])
-    add("quote", row["quoted_text"])
+    # Name the other post's author, so its words are not read as the
+    # bookmark author's; a post of their own says so instead of the handle twice.
+    def lead(verb: str, author: str) -> str:
+        return f"{verb} {'their own post' if author == handle else author}: "
+
+    if row["quoted_text"]:
+        author, _, text = row["quoted_text"].partition(": ")
+        add("quote", text, lead=lead("quoting", author))
     if row["reply_text"]:
-        add("reply_to", f"replying to @{row['reply_author'] or 'unknown'}: {row['reply_text']}")
+        add("reply_to", row["reply_text"], lead=lead("replying to", f"@{row['reply_author'] or 'unknown'}"))
 
     if row["article_title"] and not skip_article:
         preview = row["article_preview"] or ""
