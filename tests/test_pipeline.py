@@ -82,16 +82,38 @@ def test_soft_delete_hides_but_keeps_the_row(workspace):
     conn.close()
 
 
-def test_re_bookmarking_clears_the_removal(workspace):
+def _alive() -> int:
+    conn = db.connect()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM bookmarks WHERE removed_at IS NULL").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_a_rebuild_keeps_removals(workspace):
+    # Pages captured before the removal still list the post; replaying them
+    # in `xbm normalize` must not bring it back.
+    (config.RAW_DIR / "run1").rename(config.RAW_DIR / "20200101T000000Z")
     normalize_mod.normalize()
     conn = db.connect()
     db.mark_removed(conn, set())
     conn.close()
 
     normalize_mod.normalize()
+    assert _alive() == 0
+
+
+def test_re_bookmarking_clears_the_removal(workspace):
+    normalize_mod.normalize()
     conn = db.connect()
-    assert conn.execute("SELECT COUNT(*) FROM bookmarks WHERE removed_at IS NULL").fetchone()[0] == 4
+    db.mark_removed(conn, set())
     conn.close()
+
+    later = config.RAW_DIR / "29990101T000000Z"
+    later.mkdir()
+    (later / "page-0001.json").write_text(json.dumps(fixtures.page()))
+    normalize_mod.normalize([later / "page-0001.json"])
+    assert _alive() == 4
 
 
 def test_report_counts_the_things_phase_two_needs(workspace):

@@ -443,6 +443,10 @@ Each of these cost real time. Do not rediscover them.
     `note_tweet` text, article titles, cards, names, and bios carry bare `&`.
     `parse.extract_text` decodes `full_text` alone; decoding the rest would
     corrupt a long post that really says `&amp;`.
+38. **`normalize` replays old pages, so it must not revive removals.** A page
+    captured before an un-bookmark still lists the post. `upsert_bookmark`
+    clears `removed_at` only when the page is newer than the removal; a
+    rebuild on 2026-12-11 had brought 10 removed bookmarks back.
 ---
 
 ## 7. The CLI

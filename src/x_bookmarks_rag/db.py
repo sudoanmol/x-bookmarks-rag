@@ -250,7 +250,10 @@ def upsert_bookmark(conn: sqlite3.Connection, bm: dict, seen_at: str | None = No
             conversation_id = excluded.conversation_id,
             url             = excluded.url,
             last_seen_at    = excluded.last_seen_at,
-            removed_at      = NULL
+            -- Only a page captured after the removal proves it is bookmarked
+            -- again. A rebuild replays older pages and must not revive it.
+            removed_at      = CASE WHEN bookmarks.removed_at > excluded.last_seen_at
+                                   THEN bookmarks.removed_at END
         """,
         {**bm, "now": seen_at or now_iso()},
     )
