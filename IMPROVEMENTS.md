@@ -2,7 +2,9 @@
 
 Built on 2026-11-01. `xbm eval` scores 56 queries in `data/eval.tsv`, which were
 written from a seeded sample of real passages. At that size the 95% band is
-about ±0.1, so small differences are not proof. `AGENTS.md` §5 has the scores.
+about ±0.1, so small differences are not proof. Since 2026-12-11 it also
+scores 50 graded real agent queries (nDCG@10, Recall@25), and `xbm agent-eval`
+runs real tasks end to end. `AGENTS.md` §5 has the scores.
 
 ## Agent UX
 
@@ -14,6 +16,8 @@ about ±0.1, so small differences are not proof. `AGENTS.md` §5 has the scores.
 | 4 | When each bookmark was saved | Done, approximately: `saved_by` and `saved_after` use the sync that first saw it. X exposes no save date, and the 1,211 bookmarks from the first sync share one date. |
 | 5 | Say how each hit matched | Done: `matched` replaces `score`. A keyword match can come from one common word. |
 | 6 | Fix the stale error text | Done. |
+| 13 | Say what each hit is | Done 2026-12-11: hits carry the post text and the page title; snippets shrank to 500 characters. A 10-hit response fell from 11,495 to 10,795 characters. |
+| 14 | Batched, lean `get_bookmark` | Done 2026-12-11: up to 50 IDs per call, unused fields gone. In the agent eval, `get_bookmark` calls per task fell from 0.55 to 0.20 and tool output by a fifth. |
 
 ## Hit quality
 

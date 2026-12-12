@@ -21,7 +21,9 @@ from . import embed
 # ranker's top hit so one list cannot dominate the other.
 RRF_K = 60
 CANDIDATES = 80
-SNIPPET_CHARS = 800
+# A search hit also carries the post and the page title, so the snippet only
+# has to show why it matched. 800 made a 10-hit response about 11,500 characters.
+SNIPPET_CHARS = 500
 STEM_CHARS = 5
 
 TOKEN = re.compile(r"[\w']+", re.UNICODE)
@@ -42,6 +44,9 @@ class Hit:
     # Where the matched passage came from: the page URL for a link or article,
     # None when the post itself matched. A caller citing a passage needs this.
     best_ref: str | None
+    # The title of the page, X Article, or video the passage came from. None
+    # for a post, quote, or photo.
+    title: str | None
     lang: str | None
     media: str | None
     best_position: int
@@ -258,6 +263,11 @@ def search(
     rows = conn.execute(
         f"""
         SELECT c.id, c.tweet_id, c.source, c.position, c.text AS chunk_text, c.source_text, c.ref,
+               -- A link card or an article stub has no document, so its
+               -- title comes from the card or the bookmark.
+               COALESCE(c.title,
+                        (SELECT l.title FROM links l WHERE l.tweet_id = c.tweet_id AND l.url = c.ref),
+                        CASE WHEN c.source = 'article' THEN b.article_title END) AS title,
                b.url, b.text, b.created_at, b.lang,
                a.screen_name,
                (SELECT COUNT(*) FROM chunks WHERE tweet_id = b.tweet_id) AS chunk_count,
@@ -293,6 +303,7 @@ def search(
             best_chunk=row["chunk_text"],
             best_source_text=row["source_text"],
             best_ref=row["ref"],
+            title=row["title"] if row["source"] in ("article", "link", "video") else None,
             lang=row["lang"],
             media=row["media"],
             best_position=row["position"],

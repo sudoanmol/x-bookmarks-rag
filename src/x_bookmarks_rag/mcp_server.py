@@ -33,6 +33,7 @@ SavedAfter = Annotated[
     Field(description="Bookmarks first seen by a sync on or after this date. Only as exact as the sync schedule."),
 ]
 Offset = Annotated[int, Field(ge=0, description="Character offset for document paging.")]
+MAX_BOOKMARKS = 50
 
 
 class SearchHit(BaseModel):
@@ -40,6 +41,10 @@ class SearchHit(BaseModel):
     url: str
     author: str
     created_at: str | None
+    # The post itself, trimmed, so a hit says what the bookmark is.
+    text: str
+    # Title of the page, X Article, or video the snippet came from.
+    title: str | None
     matched: str
     best_source: str
     snippet: str
@@ -49,7 +54,6 @@ class SearchHit(BaseModel):
     chunk_count: int
     word_count: int
     media: list[str]
-    lang: str | None
 
 
 class SearchResponse(BaseModel):
@@ -75,15 +79,6 @@ class BookmarkList(BaseModel):
     next_offset: int | None
 
 
-class Author(BaseModel):
-    author_id: str | None
-    screen_name: str | None
-    name: str | None
-    avatar_url: str | None
-    verified: bool
-    description: str | None
-
-
 class QuotedPost(BaseModel):
     tweet_id: str | None
     text: str
@@ -91,39 +86,17 @@ class QuotedPost(BaseModel):
 
 class Link(BaseModel):
     url: str
-    domain: str | None
     title: str | None
     description: str | None
-    thumb_url: str | None
-    from_card: bool
 
 
 class Media(BaseModel):
-    media_key: str
     kind: str
     url: str
-    thumb_url: str | None
     alt_text: str | None
-    width: int | None
-    height: int | None
     duration_ms: int | None
-    bitrate: int | None
-    small_url: str | None
-    small_bitrate: int | None
-    position: int
-    caption: str | None = None
-
-
-class Bookmark(BaseModel):
-    tweet_id: str
-    url: str
-    text: str
-    lang: str | None
-    created_at: str | None
-    author: Author
-    quoted_post: QuotedPost | None
-    links: list[Link]
-    media: list[Media]
+    # OCR text and a description, for photos.
+    caption: str | None
 
 
 class DocumentInfo(BaseModel):
@@ -131,6 +104,26 @@ class DocumentInfo(BaseModel):
     kind: str
     title: str | None
     word_count: int
+
+
+class Bookmark(BaseModel):
+    tweet_id: str
+    url: str
+    author: str
+    author_name: str | None
+    created_at: str | None
+    text: str
+    quoted_post: QuotedPost | None
+    links: list[Link]
+    media: list[Media]
+    # What read_document can read for this bookmark.
+    documents: list[DocumentInfo]
+
+
+class Bookmarks(BaseModel):
+    bookmarks: list[Bookmark]
+    # Requested IDs that are not bookmarked.
+    missing: list[str]
 
 
 class DocumentPassage(BaseModel):
@@ -190,7 +183,10 @@ server = MCPServer(
         "the passage that matched best, and says whether it matched by keyword, meaning, or "
         "both. Filter by author, source, post date (after, before), or saved_after.\n"
         "2. list_bookmarks browses without a query, newest saved first, with the same filters.\n"
-        "3. get_bookmark returns the full post, quoted post, links, and media with captions.\n"
+        "Each hit carries the post text (trimmed) and the title of the page, article, or video "
+        "its snippet came from, which is often enough to know what the bookmark is.\n"
+        "3. get_bookmark returns the full post, quoted post, links, media with captions, and the "
+        "documents read_document can read. Pass every ID you need in one call.\n"
         "4. read_document reads the page or transcript behind a bookmark. For a hit from an "
         "article, link, or video, pass best_ref and best_position to read that whole passage "
         "and its neighbours; for a post, quote, or image hit, get_bookmark has the full text. "
@@ -247,6 +243,8 @@ def search_bookmarks(
                 url=hit.url,
                 author=hit.author,
                 created_at=hit.created_at,
+                text=search_mod.snippet(hit.text or "", "", LIST_TEXT_CHARS),
+                title=hit.title,
                 matched=hit.matched,
                 best_source=hit.best_source,
                 snippet=search_mod.snippet(hit.best_chunk, query),
@@ -258,7 +256,6 @@ def search_bookmarks(
                 chunk_count=hit.chunk_count,
                 word_count=hit.word_count,
                 media=hit.media.split(",") if hit.media else [],
-                lang=hit.lang,
             )
             for hit in hits
         ],
@@ -303,72 +300,81 @@ def list_bookmarks(
 
 @server.tool()
 def get_bookmark(
-    tweet_id: Annotated[str, Field(min_length=1, description="Numeric X post ID.")],
-) -> Bookmark:
-    """Get one bookmark: full post, quoted post, author, links, and media.
+    tweet_ids: Annotated[
+        list[str],
+        Field(min_length=1, max_length=MAX_BOOKMARKS, description="Numeric X post IDs. Pass every ID you need in one call."),
+    ],
+) -> Bookmarks:
+    """Get bookmarks in full: post, quoted post, author, links, media, and documents.
 
     Photos carry their caption (OCR text and description). Page and transcript
     bodies are left out; read them with read_document.
     """
+    ids = list(dict.fromkeys(tweet_ids))
+    placeholders = ",".join("?" * len(ids))
     conn = db.connect()
     try:
-        row = conn.execute(
-            """
-            SELECT b.tweet_id, b.url, b.text, b.lang, b.created_at,
-                   b.quoted_tweet_id, b.quoted_text,
-                   a.author_id, a.screen_name, a.name, a.avatar_url,
-                   a.verified, a.description
+        rows = conn.execute(
+            f"""
+            SELECT b.tweet_id, b.url, b.text, b.created_at, b.quoted_tweet_id, b.quoted_text,
+                   a.screen_name, a.name
             FROM bookmarks b
             LEFT JOIN authors a USING(author_id)
-            WHERE b.tweet_id = ? AND b.removed_at IS NULL
+            WHERE b.tweet_id IN ({placeholders}) AND b.removed_at IS NULL
             """,
-            (tweet_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError(f"Bookmark {tweet_id!r} was not found.")
-
+            ids,
+        ).fetchall()
         links = conn.execute(
-            """
-            SELECT url, domain, title, description, thumb_url, from_card
-            FROM links WHERE tweet_id = ? ORDER BY url
-            """,
-            (tweet_id,),
+            f"SELECT tweet_id, url, title, description FROM links WHERE tweet_id IN ({placeholders}) ORDER BY url",
+            ids,
         ).fetchall()
         media = conn.execute(
-            """
-            SELECT m.media_key, m.kind, m.url, m.thumb_url, m.alt_text, m.width, m.height,
-                   m.duration_ms, m.bitrate, m.small_url, m.small_bitrate, m.position,
+            f"""
+            SELECT m.tweet_id, m.kind, m.url, m.alt_text, m.duration_ms,
                    CASE WHEN c.error IS NULL THEN c.text END AS caption
               FROM media m
               LEFT JOIN captions c ON c.media_key = m.media_key
-             WHERE m.tweet_id = ?
+             WHERE m.tweet_id IN ({placeholders})
              ORDER BY m.position, m.media_key
             """,
-            (tweet_id,),
+            ids,
+        ).fetchall()
+        documents = conn.execute(
+            f"""
+            SELECT bd.tweet_id, d.url, d.kind, d.title, d.word_count
+            FROM bookmark_documents bd JOIN documents d USING(url)
+            WHERE bd.tweet_id IN ({placeholders}) AND {READABLE_SQL}
+            ORDER BY d.kind = 'x_article' DESC, d.url
+            """,
+            ids,
         ).fetchall()
     finally:
         conn.close()
 
-    quoted_post = None
-    if row["quoted_text"]:
-        quoted_post = QuotedPost(tweet_id=row["quoted_tweet_id"], text=row["quoted_text"])
-    return Bookmark(
-        tweet_id=row["tweet_id"],
-        url=row["url"],
-        text=row["text"],
-        lang=row["lang"],
-        created_at=row["created_at"],
-        author=Author(
-            author_id=row["author_id"],
-            screen_name=f"@{row['screen_name']}" if row["screen_name"] else None,
-            name=row["name"],
-            avatar_url=row["avatar_url"],
-            verified=bool(row["verified"]),
-            description=row["description"],
-        ),
-        quoted_post=quoted_post,
-        links=[Link(**dict(item)) for item in links],
-        media=[Media(**dict(item)) for item in media],
+    def owned(items, tweet_id):
+        return [{k: item[k] for k in item.keys() if k != "tweet_id"} for item in items if item["tweet_id"] == tweet_id]
+
+    found = {row["tweet_id"]: row for row in rows}
+    return Bookmarks(
+        bookmarks=[
+            Bookmark(
+                tweet_id=row["tweet_id"],
+                url=row["url"],
+                author=f"@{row['screen_name']}" if row["screen_name"] else "@unknown",
+                author_name=row["name"],
+                created_at=row["created_at"],
+                text=row["text"],
+                quoted_post=(
+                    QuotedPost(tweet_id=row["quoted_tweet_id"], text=row["quoted_text"])
+                    if row["quoted_text"] else None
+                ),
+                links=[Link(**item) for item in owned(links, row["tweet_id"])],
+                media=[Media(**item) for item in owned(media, row["tweet_id"])],
+                documents=[DocumentInfo(**item) for item in owned(documents, row["tweet_id"])],
+            )
+            for row in (found[t] for t in ids if t in found)
+        ],
+        missing=[t for t in ids if t not in found],
     )
 
 

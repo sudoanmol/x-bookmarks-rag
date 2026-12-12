@@ -98,14 +98,43 @@ def test_search_returns_the_passage_and_size(mcp_index):
     assert hit.media == ["photo"]
 
 
-def test_get_bookmark_returns_attachments_but_not_document_body(mcp_index):
-    result = mcp_server.get_bookmark("1001")
+def test_a_hit_says_what_the_bookmark_is(mcp_index):
+    hit = next(h for h in mcp_server.search_bookmarks("needle cache", limit=4).hits if h.tweet_id == "1001")
 
-    assert result.author.screen_name == "@alice"
+    assert hit.text.startswith("A chart worth keeping")
+    assert hit.title == "Cache Notes"
+
+
+def test_a_post_hit_has_no_title(mcp_index):
+    hit = next(h for h in mcp_server.search_bookmarks("demo clip", source="post").hits if h.tweet_id == "1002")
+    assert hit.title is None
+    assert hit.text == "Demo clip"
+
+
+def test_get_bookmark_returns_attachments_but_not_document_body(mcp_index):
+    [result] = mcp_server.get_bookmark(["1001"]).bookmarks
+
+    assert result.author == "@alice"
     assert result.links[0].url == "https://example.com/post"
     assert result.media[0].alt_text == "a line chart"
     assert result.media[0].caption is None
+    assert result.documents[0].title == "Cache Notes"
+    assert result.documents[0].word_count == 2503
     assert "Needle cache method" not in result.model_dump_json()
+
+
+def test_get_bookmark_takes_many_ids_in_order_and_names_the_missing(mcp_index):
+    result = mcp_server.get_bookmark(["1002", "999", "1001", "1002"])
+
+    assert [b.tweet_id for b in result.bookmarks] == ["1002", "1001"]
+    assert result.missing == ["999"]
+    assert result.bookmarks[0].documents == []
+
+
+def test_get_bookmark_leaves_out_what_agents_do_not_use(mcp_index):
+    dumped = mcp_server.get_bookmark(["1001"]).model_dump_json()
+    for unused in ("avatar_url", "thumb_url", "bitrate", "small_url", "width", "media_key", "from_card"):
+        assert unused not in dumped
 
 
 def test_get_bookmark_includes_the_caption(mcp_index):
@@ -117,7 +146,7 @@ def test_get_bookmark_includes_the_caption(mcp_index):
     )
     conn.commit()
     conn.close()
-    result = mcp_server.get_bookmark("1001")
+    [result] = mcp_server.get_bookmark(["1001"]).bookmarks
     assert result.media[0].caption == "Image: a line chart"
 
 
@@ -196,11 +225,12 @@ def test_search_reports_last_sync_and_translated_originals(mcp_index):
 
 def test_mcp_call_returns_structured_content(mcp_index):
     async def call():
-        return await mcp_server.server.call_tool("get_bookmark", {"tweet_id": "1001"})
+        return await mcp_server.server.call_tool("get_bookmark", {"tweet_ids": ["1001"]})
 
     result = anyio.run(call)
-    assert result.structured_content["tweet_id"] == "1001"
-    assert result.structured_content["author"]["screen_name"] == "@alice"
+    [bookmark] = result.structured_content["bookmarks"]
+    assert bookmark["tweet_id"] == "1001"
+    assert bookmark["author"] == "@alice"
 
 
 def test_a_page_shared_by_two_bookmarks_belongs_to_both(mcp_index):

@@ -234,9 +234,9 @@ has a database, `xbm restore` stops; `--replace` moves it to
 
 | Tool | Returns |
 | --- | --- |
-| `search_bookmarks(query, limit, author, source, after, before, saved_after)` | One snippet per bookmark, from its best passage, with how it matched, `chunk_count` and `word_count` so the caller knows when there is more to read, the original of a translated passage, and `last_sync` so the caller knows how fresh the index is. |
+| `search_bookmarks(query, limit, author, source, after, before, saved_after)` | One hit per bookmark: the post text, the title of the page it matched, and a snippet of its best passage, with how it matched, `chunk_count` and `word_count` so the caller knows when there is more to read, the original of a translated passage, and `last_sync` so the caller knows how fresh the index is. |
 | `list_bookmarks(limit, offset, author, source, after, before, saved_after)` | Bookmarks without a query, newest saved first. |
-| `get_bookmark(tweet_id)` | Full post, quoted post, author, links, and media with captions. Never document bodies. |
+| `get_bookmark(tweet_ids)` | For up to 50 bookmarks in one call: full post, quoted post, author, links, media with captions, and the documents `read_document` can read. Never document bodies. |
 | `read_document(tweet_id_or_url, query, offset, position)` | The page or transcript behind a bookmark. With `query`, the best passages inside it. With `position`, that passage and its neighbours. Otherwise, bounded pages with `has_more`. |
 | `sync_bookmarks()` | Starts `xbm sync` in the background and returns at once. |
 | `sync_status()` | Whether a sync is running, how the last one ended and why, coverage counts, and which services are ready. |

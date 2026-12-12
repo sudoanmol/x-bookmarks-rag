@@ -66,7 +66,7 @@ uv run xbm schedule   # print a launchd job for a daily sync
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as data/ (--replace)
 
-uv run pytest -q      # 170 tests, all offline, ~2s
+uv run pytest -q      # 179 tests, all offline, ~2s
 ```
 
 Ollama must be running, with `embeddinggemma` and `gemma4:e4b` pulled.
@@ -229,6 +229,18 @@ hooks. Each answer's cited bookmarks are graded against that task's graded
 query; one outside the query's filters counts as wrong, and an unjudged one is
 graded and cached. Agent runs vary a lot (one task took 3 calls, then 10), so
 run at least 2 per task and compare means, not single runs.
+
+Hits that carry the post and title, and a batched leaner `get_bookmark`
+(2026-12-11, 10 tasks × 2 runs each):
+
+| Server | Tool calls | get_bookmark calls | Tokens | Tool result chars | Cited | Cited relevant | Cited grade 2 |
+| --- | --: | --: | --: | --: | --: | --: | --: |
+| Before | 3.40 | 0.55 | 45,536 | 52,023 | 5.1 | 0.94 | 2.8 |
+| After | 2.85 | 0.20 | 43,516 | 41,502 | 5.3 | 0.96 | 2.9 |
+
+Fewer calls and a fifth less tool output for the same answer quality. Tokens
+barely move, because about 27,000 of every run is Claude Code's own prompt and
+the tool schemas, and the per-task spread is wider than the gain.
 
 To find the real queries again:
 `rg -o --no-filename '"name":"mcp__x-bookmarks__search_bookmarks","input":\{[^}]*\}' ~/.claude/projects`.
@@ -403,6 +415,10 @@ Each of these cost real time. Do not rediscover them.
     `agent_eval.py` pass `--tools ""` (or only the MCP tools),
     `--strict-mcp-config`, `--setting-sources ""` and run in an empty temp
     folder, so no hooks, plugins, or CLAUDE.md reach the run.
+36. **Claude Code shows the agent an MCP tool's `structuredContent`**, as
+    compact JSON, not the indented text block the SDK also sends. Measure a
+    response with `model.model_dump_json()`; whitespace costs nothing, every
+    field and null does.
 
 ---
 
@@ -473,10 +489,16 @@ a way to know that deeper exists.
 
 1. **`search_bookmarks(query, limit=10, author=None, source=None, after=None, before=None, saved_after=None)`**
    Wraps `search.search()`. Returns per hit: `tweet_id`, `url`, `author`,
-   `created_at`, `matched` (keyword, meaning, or both), `best_source`, `snippet`
-   (about 800 characters of the best passage), `best_ref` (the page URL it came
-   from), `best_position`, `chunk_count`,
-   `word_count`, `media`, `lang`.
+   `created_at`, `text` (the post, trimmed to 280 characters), `title` (of the
+   page, X Article, or video the snippet came from; null for a post, quote, or
+   photo), `matched` (keyword, meaning, or both), `best_source`, `snippet`
+   (about 500 characters of the best passage), `best_ref` (the page URL it came
+   from), `best_position`, `chunk_count`, `word_count`, `media`.
+   `text` and `title` say what a bookmark is, which a snippet from deep inside
+   a linked page cannot; agents used to call `get_bookmark` per hit to learn
+   it. They are paid for by the snippet, cut from 800 to 500 characters, and
+   by dropping `lang`, which X gets wrong on most short posts. Over 10 real
+   queries at limit 10 a response went from 11,495 to 10,795 characters.
    `chunk_count` and `word_count` are what make tool 3 discoverable. Also
    `best_source_text` (the original of a translated passage) and, on the
    response, `last_sync`. `after` is inclusive, `before` exclusive, on the post
@@ -489,9 +511,14 @@ a way to know that deeper exists.
    inside a KNN query. `_vector_ranks` short-circuits the single-candidate
    case.
 
-2. **`get_bookmark(tweet_id)`**
-   Full post text, quoted post, author, date, every link, every media item.
-   Each media item includes `caption` when one exists. Cheap and bounded,
+2. **`get_bookmark(tweet_ids)`**
+   Takes up to 50 IDs in one call and returns them in order, with the unknown
+   ones under `missing`. Per bookmark: full post text, quoted post, `author`
+   and `author_name`, date, links (url, title, description), media (kind, url,
+   alt text, duration, `caption`), and `documents`: what `read_document` can
+   read, with title and word count. Avatars, thumbnails, sizes, bitrates and
+   media keys are gone: no agent used them. For the 10 hits of one real query,
+   10 calls and 19,031 characters became 1 call and 16,305. Cheap and bounded,
    because document bodies stay out of it.
 
 3. **`list_bookmarks(limit=20, offset=0, author, source, after, before, saved_after)`**
@@ -530,7 +557,7 @@ owner's decision.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 170 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 179 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:
