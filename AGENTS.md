@@ -203,6 +203,11 @@ none of these separate cleanly:
 **A local reranker was not built.** It adds a dependency and latency, and R@5 is
 already about 0.9. R@1 (0.75) is the gap it could address.
 
+**Transcription stays on Whisper** (owner, 2026-12-11: "lets just keep
+whisper"). Parakeet and Cohere Transcribe 2 score better on public tests, but
+only 175 clips here hold speech, and the 8 video eval queries cannot show a
+gain. Parakeet Unified is also English-only and has no Python MLX loader.
+
 **YouTube speech is not captured.** yt-dlp got HTTP 429 fetching captions on the
 first request, so a fix needs more than a caption fetch.
 
