@@ -222,3 +222,56 @@ def test_full_text_is_unescaped_but_note_tweet_is_not(escaped, plain):
     assert parse.extract_text(short) == (plain, False)
     long = {"legacy": {"full_text": "cut"}, "note_tweet": {"note_tweet_results": {"result": {"text": escaped}}}}
     assert parse.extract_text(long) == (escaped, True)
+
+
+# --------------------------------------------------------------------------
+# BookmarkTimeline, the shape X's web client sends since December 2026
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def new_records() -> dict[str, dict]:
+    page = fixtures.new_page()
+    parsed = [r for e in parse.iter_entries(page) if (r := parse.parse_entry(e))]
+    return {r["bookmark"]["tweet_id"]: r for r in parsed}
+
+
+def test_new_shape_reads_entries_and_cursor(new_records):
+    assert set(new_records) == {"2001", "2002"}
+    assert new_records["2001"]["bookmark"]["sort_index"] == "1885096691091292071"
+    assert parse.bottom_cursor(fixtures.new_page()) == "NEXT2"
+
+
+def test_new_shape_text_dates_and_counts(new_records):
+    bookmark = new_records["2001"]["bookmark"]
+    assert bookmark["text"] == "Tom & Jerry chart https://example.com/post"
+    assert bookmark["created_at"] == "2026-12-20T07:16:59+00:00"
+    assert (bookmark["favorite_count"], bookmark["bookmark_count"]) == (7, 4)
+    assert bookmark["lang"] == "en"
+    assert new_records["2001"]["author"]["verified"] == 1
+
+
+def test_new_shape_media_keep_their_caption_keys(new_records):
+    photo = new_records["2001"]["media"][0]
+    assert (photo["media_key"], photo["alt_text"], photo["width"]) == ("3_555", "a line chart", 1200)
+    video = new_records["2002"]["media"][0]
+    assert video["media_key"] == "13_777"
+    assert (video["url"], video["small_url"]) == (
+        "https://video.twimg.com/amplify_video/777/vid/big.mp4",
+        "https://video.twimg.com/amplify_video/777/vid/small.mp4",
+    )
+
+
+def test_new_shape_reply_quote_and_links(new_records):
+    bookmark = new_records["2002"]["bookmark"]
+    assert bookmark["reply_to_id"] == "1999"
+    assert bookmark["quoted_text"] == "@erin: the quoted post"
+    assert [link["url"] for link in new_records["2001"]["links"]] == ["https://example.com/post"]
+
+
+def test_embedded_page_is_read_from_the_history_html():
+    article = {"data": {"tweet_result": {"content_state": {"blocks": []}}}}
+    html_text = fixtures.embed_in_html(article, fixtures.new_page())
+    assert parse.embedded_page(html_text) == fixtures.new_page()
+    assert parse.embedded_responses(html_text)[0] == article
+    assert parse.embedded_page("<html>signed out</html>") is None

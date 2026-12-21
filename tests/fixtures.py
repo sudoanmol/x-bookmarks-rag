@@ -192,3 +192,112 @@ def page() -> dict:
 
 def empty_page() -> dict:
     return {"data": {"bookmark_timeline_v2": {"timeline": {"instructions": [{"type": "TimelineAddEntries", "entries": []}]}}}}
+
+
+# --------------------------------------------------------------------------
+# BookmarkTimeline: X's web client since December 2026
+# --------------------------------------------------------------------------
+
+
+def _new_user(rest_id: str, screen_name: str) -> dict:
+    return {
+        "__typename": "User",
+        "rest_id": rest_id,
+        "core": {"screen_name": screen_name, "name": screen_name.title()},
+        "avatar": {"image_url": f"https://pbs.twimg.com/{screen_name}.jpg"},
+        "verification": {"is_blue_verified": True},
+    }
+
+
+def _new_tweet(rest_id: str, user: dict, text: str, **extra) -> dict:
+    return {
+        "__typename": "Tweet",
+        "rest_id": rest_id,
+        "core": {"user_results": {"result": user}},
+        "details": {"full_text": text, "created_at_ms": 1797751019000},
+        "counts": {"favorite_count": 7, "retweet_count": 1, "reply_count": 2, "quote_count": 3, "bookmark_count": 4},
+        "legacy": {"lang": "en", "conversation_id_str": rest_id},
+        **extra,
+    }
+
+
+def _new_entry(sort_index: str, tweet: dict) -> dict:
+    return {
+        "entry_id": f"tweet-{tweet['rest_id']}",
+        "sort_index": sort_index,
+        "content": {
+            "__typename": "TimelineTimelineItem",
+            "itemContent": {"__typename": "TimelineTweet", "tweet_results": {"rest_id": tweet["rest_id"], "result": tweet}},
+        },
+    }
+
+
+NEW_PHOTO_TWEET = _new_tweet(
+    "2001",
+    _new_user("u9", "carol"),
+    "Tom &amp; Jerry chart https://t.co/abc https://t.co/pic",
+    url_entities=[{"url": "https://t.co/abc", "expanded_url": "https://example.com/post"}],
+    media_entities2=[
+        {
+            "id_str": "555",
+            "type": "photo",
+            "media_url_https": "https://pbs.twimg.com/media/one.jpg",
+            "ext_alt_text": "a line chart",
+            "original_info": {"width": 1200, "height": 800},
+        }
+    ],
+)
+
+# A video whose custom thumbnail sits under /media/, like a photo's.
+NEW_VIDEO_REPLY = _new_tweet(
+    "2002",
+    _new_user("u9", "carol"),
+    "@dave watch this",
+    reply_to_results={"rest_id": "1999"},
+    quoted_tweet_results={"result": _new_tweet("1998", _new_user("u8", "erin"), "the quoted post")},
+    media_entities2=[
+        {
+            "id_str": "777",
+            "type": "video",
+            "media_url_https": "https://pbs.twimg.com/media/thumb.jpg",
+            "video_info": {
+                "duration_millis": 5000,
+                "variants": [
+                    {"content_type": "application/x-mpegURL", "url": "https://video.twimg.com/amplify_video/777/pl/a.m3u8"},
+                    {"content_type": "video/mp4", "bitrate": 256000, "url": "https://video.twimg.com/amplify_video/777/vid/small.mp4"},
+                    {"content_type": "video/mp4", "bitrate": 2176000, "url": "https://video.twimg.com/amplify_video/777/vid/big.mp4"},
+                ],
+            },
+        }
+    ],
+)
+
+
+def new_page() -> dict:
+    return {
+        "data": {
+            "bookmark_timeline_v2": {
+                "timeline": {
+                    "instructions": [
+                        {
+                            "__typename": "TimelineAddEntries",
+                            "entries": [
+                                _new_entry("1885096691091292071", NEW_PHOTO_TWEET),
+                                _new_entry("1885096691091292070", NEW_VIDEO_REPLY),
+                                {"entry_id": "cursor-top-1", "sort_index": "1", "content": {"cursor_type": "Top", "value": "TOP"}},
+                                {"entry_id": "cursor-bottom-0", "sort_index": "0", "content": {"cursor_type": "Bottom", "value": "NEXT2"}},
+                            ],
+                        }
+                    ]
+                }
+            }
+        }
+    }
+
+
+def embed_in_html(*responses: dict) -> str:
+    """Serialize responses the way x.com's HTML carries them."""
+    import json
+
+    parts = [f"$R[37]={{kind:0,value:{json.dumps(json.dumps(r))}}}" for r in responses]
+    return f"<html><script>($R=>{';'.join(parts)})</script></html>"

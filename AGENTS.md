@@ -68,7 +68,7 @@ uv run xbm schedule   # install the launchd job for a daily sync (--hour)
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as the data folder (--replace)
 
-uv run pytest -q      # 225 tests, all offline, ~2s
+uv run pytest -q      # 230 tests, all offline, ~2s
 ```
 
 `xbm setup` installs and starts everything the chosen sources need: Ollama
@@ -110,7 +110,7 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
 | --- | --- |
 | `config.py` | Paths, URLs, pacing, and the exclusions in `config.toml`. |
 | `session.py` | Saves and loads the browser storage state. |
-| `capture.py` | Drives the bookmarks page and intercepts GraphQL responses. |
+| `capture.py` | Drives the bookmarks page, reads the first page from its HTML, and intercepts the GraphQL responses that scrolling loads. |
 | `parse.py` | Turns a GraphQL page into rows. Network-free, so it is fully testable. |
 | `normalize.py` | Rebuilds the DB from raw pages. |
 | `db.py` | Schema and idempotent upserts. Owns **all** tables. |
@@ -344,7 +344,7 @@ Each of these cost real time. Do not rediscover them.
 ### Playwright and X
 
 1. **The GraphQL query ID changes on every X frontend deploy.** Match only the
-   trailing operation name (`Bookmarks`), never the full path.
+   trailing operation name (`BookmarkTimeline`), never the full path or host.
 2. **Never make blocking calls inside a Playwright event handler** in the sync
    API. Collect `Response` objects in the handler; read bodies in the main flow.
 3. **X throttles one session across concurrent browsers.** The first parallel
@@ -485,7 +485,21 @@ Each of these cost real time. Do not rediscover them.
     without touching the owner's agents, point each at a temp folder:
     `CLAUDE_CONFIG_DIR`, `CODEX_HOME` (it must already exist),
     `PI_CODING_AGENT_DIR`, `XDG_CONFIG_HOME`.
-
+41. **X's web client changed shape around 2026-12-18.** `x.com/i/bookmarks`
+    now redirects (307) to `x.com/i/history`, whose HTML embeds the first page
+    as a GraphQL response inside a JavaScript string (`value:"{\"data\":...}"`);
+    `parse.embedded_responses` decodes it. Scrolling calls
+    `api.x.com/graphql/<id>/BookmarkTimeline`, not `x.com/i/api/.../Bookmarks`.
+    Entries use `entry_id`, `sort_index`, `cursor_type`; a post keeps its text
+    and date in `details`, counts in `counts`, media in `media_entities2` (no
+    `media_key`: it is rebuilt from type and video path, so captions still
+    match), URLs in `url_entities`, the parent in `reply_to_results`, the quote
+    in `quoted_tweet_results`. The parser reads both shapes, because
+    `normalize` replays every page ever captured. Checked on 164 posts present
+    in both: all fields matched except 7 new avatars and 1 retitled page. An X
+    Article's `content_state` is also in the post page's HTML now, with no
+    `TweetDetail` call. The symptom was `stopped: no_first_page` with a valid
+    login.
 ---
 
 ## 7. The CLI
@@ -638,7 +652,7 @@ not merge it or open post pages with the session without the owner's say.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 225 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 230 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

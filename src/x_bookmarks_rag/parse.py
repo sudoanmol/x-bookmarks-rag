@@ -2,17 +2,32 @@
 
 This module never touches the network. It reads the JSON that capture wrote to
 disk, so it can be re-run after any parser fix without scrolling X again.
+
+Pages come in two shapes, and both stay readable because `normalize` replays
+every page ever captured. Until December 2026 X's web client called the
+`Bookmarks` operation, whose entries say `sortIndex` and keep a post's text,
+dates, counts, and media under `legacy`. The new client calls
+`BookmarkTimeline`, whose entries say `sort_index` and move those fields to
+`details`, `counts`, `media_entities2`, and `url_entities`.
 """
 
 from __future__ import annotations
 
 import html
+import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterator
 from urllib.parse import urlparse, urlunparse
 
 TWEET_TYPES = {"Tweet", "TweetWithVisibilityResults"}
+
+# X's pages embed the GraphQL responses they were rendered from, each
+# serialized into a JavaScript string: `value:"{\"data\":...}"`. The first
+# Bookmarks page arrives this way, and so does an X Article's text.
+EMBEDDED_RESPONSE = re.compile(r'value:"(\{\\"data\\":(?:[^"\\]|\\.)*)"')
+
+TCO = re.compile(r"\s*https://t\.co/\w+")
 
 TRACKING = re.compile(r"^(utm_|ref_?$|ref_src|ref_url|s|t|si|feature|__twitter)", re.I)
 
@@ -65,11 +80,30 @@ def iter_entries(page: dict) -> Iterator[dict]:
             yield entry
 
 
+def embedded_responses(html_text: str) -> list[dict]:
+    """Every GraphQL response a page's HTML embeds."""
+    found = []
+    for match in EMBEDDED_RESPONSE.finditer(html_text):
+        try:
+            found.append(json.loads(json.loads(f'"{match.group(1)}"')))
+        except ValueError:
+            continue
+    return found
+
+
+def embedded_page(html_text: str) -> dict | None:
+    """The first Bookmarks page, as the history page's HTML embeds it."""
+    return next(
+        (page for page in embedded_responses(html_text) if dig(page, "data", "bookmark_timeline_v2")),
+        None,
+    )
+
+
 def bottom_cursor(page: dict) -> str | None:
     """The cursor X wants for the next page, or None at the end."""
     for entry in iter_entries(page):
         content = entry.get("content") or {}
-        if content.get("cursorType") == "Bottom":
+        if (content.get("cursorType") or content.get("cursor_type")) == "Bottom":
             return content.get("value")
     return None
 
@@ -110,7 +144,13 @@ def extract_author(tweet: dict) -> dict:
         "name": core.get("name") or legacy.get("name"),
         "avatar_url": dig(user, "avatar", "image_url")
         or legacy.get("profile_image_url_https"),
-        "verified": int(bool(user.get("is_blue_verified") or legacy.get("verified"))),
+        "verified": int(
+            bool(
+                user.get("is_blue_verified")
+                or dig(user, "verification", "is_blue_verified")
+                or legacy.get("verified")
+            )
+        ),
         "description": legacy.get("description"),
     }
 
@@ -126,24 +166,33 @@ def extract_text(tweet: dict) -> tuple[str, bool]:
     """
     note = dig(tweet, "note_tweet", "note_tweet_results", "result")
     legacy = tweet.get("legacy") or {}
+    new_shape = "details" in tweet
 
     if note and note.get("text"):
         text = note["text"]
-        entities = note.get("entity_set") or {}
+        urls = (note.get("entity_set") or {}).get("urls")
         is_long = True
+    elif new_shape:
+        text = html.unescape(dig(tweet, "details", "full_text") or "")
+        urls = tweet.get("url_entities")
+        is_long = False
     else:
         text = html.unescape(legacy.get("full_text") or "")
-        entities = legacy.get("entities") or {}
+        urls = (legacy.get("entities") or {}).get("urls")
         is_long = False
 
     # Swap t.co shorteners for the real destination.
-    for url_entity in entities.get("urls") or []:
+    for url_entity in urls or []:
         short = url_entity.get("url")
         expanded = url_entity.get("expanded_url")
         if short and expanded:
             text = text.replace(short, expanded)
 
-    # Media t.co links carry no information. Drop them.
+    # Media t.co links carry no information. Drop them. The new shape no
+    # longer names a photo's t.co link, so any t.co left after expanding the
+    # URL entities is the media link.
+    if new_shape and tweet.get("media_entities2"):
+        text = TCO.sub("", text)
     for media in (legacy.get("extended_entities") or {}).get("media") or []:
         short = media.get("url")
         if short:
@@ -171,12 +220,33 @@ def video_variants(video_info: dict) -> tuple[str | None, int | None, str | None
     return best["url"], best.get("bitrate"), small["url"], small.get("bitrate")
 
 
+def media_key(media: dict) -> str | None:
+    """The old shape names each item by a media key; the new one only by its
+    id. The key's prefix follows the media type and, for a video, its upload
+    path, so new captures keep the keys their captions are stored under. A
+    video's thumbnail can sit under /media/, so read the variant URLs."""
+    if media.get("media_key"):
+        return media["media_key"]
+    if not media.get("id_str"):
+        return None
+    kind = media.get("type")
+    if kind == "photo":
+        prefix = "3"
+    elif kind == "animated_gif":
+        prefix = "16"
+    else:
+        urls = [v.get("url") or "" for v in dig(media, "video_info", "variants", default=[]) or []]
+        prefix = "7" if any("/ext_tw_video/" in url for url in urls) else "13"
+    return f"{prefix}_{media['id_str']}"
+
+
 def extract_media(tweet: dict) -> list[dict]:
     tweet_id = tweet.get("rest_id")
     legacy = tweet.get("legacy") or {}
     items: list[dict] = []
+    found = tweet.get("media_entities2") or (legacy.get("extended_entities") or {}).get("media") or []
 
-    for position, media in enumerate((legacy.get("extended_entities") or {}).get("media") or []):
+    for position, media in enumerate(found):
         kind = media.get("type")
         thumb = media.get("media_url_https")
         url, bitrate, duration = thumb, None, None
@@ -191,7 +261,7 @@ def extract_media(tweet: dict) -> list[dict]:
 
         items.append(
             {
-                "media_key": media.get("media_key") or f"{tweet_id}-{position}",
+                "media_key": media_key(media) or f"{tweet_id}-{position}",
                 "tweet_id": tweet_id,
                 "kind": kind,
                 "url": url,
@@ -244,8 +314,12 @@ def extract_links(tweet: dict) -> list[dict]:
     # to the real destination instead of guessing which link the card describes.
     resolve: dict[str, str] = {}
 
-    for entities in (legacy.get("entities") or {}, note_entities):
-        for url_entity in entities.get("urls") or []:
+    url_lists = (
+        tweet.get("url_entities") or (legacy.get("entities") or {}).get("urls"),
+        note_entities.get("urls"),
+    )
+    for url_entities in url_lists:
+        for url_entity in url_entities or []:
             expanded = url_entity.get("expanded_url")
             if not expanded or "//x.com/" in expanded or "//twitter.com/" in expanded:
                 continue
@@ -294,12 +368,20 @@ def extract_article(tweet: dict) -> dict:
     }
 
 
+def created_at(tweet: dict) -> str | None:
+    millis = dig(tweet, "details", "created_at_ms")
+    if millis:
+        return datetime.fromtimestamp(millis / 1000, timezone.utc).isoformat()
+    return parse_created_at(dig(tweet, "legacy", "created_at"))
+
+
 def parse_entry(entry: dict) -> dict | None:
     """Convert one timeline entry into author / bookmark / media / link records.
 
     Returns None for cursors, ads, and anything that is not a readable post.
     """
-    if dig(entry, "content", "itemContent", "itemType") != "TimelineTweet":
+    item = dig(entry, "content", "itemContent") or {}
+    if (item.get("itemType") or item.get("__typename")) != "TimelineTweet":
         return None
 
     tweet = unwrap_tweet(dig(entry, "content", "itemContent", "tweet_results", "result"))
@@ -310,7 +392,9 @@ def parse_entry(entry: dict) -> dict | None:
     author = extract_author(tweet)
     text, is_long = extract_text(tweet)
 
-    quoted = unwrap_tweet(dig(tweet, "quoted_status_result", "result"))
+    quoted = unwrap_tweet(
+        dig(tweet, "quoted_tweet_results", "result") or dig(tweet, "quoted_status_result", "result")
+    )
     quoted_text = None
     if quoted:
         quoted_body, _ = extract_text(quoted)
@@ -320,24 +404,26 @@ def parse_entry(entry: dict) -> dict | None:
     screen_name = author.get("screen_name") or "i"
     tweet_id = tweet["rest_id"]
 
+    counts = tweet.get("counts") or legacy
     bookmark = {
         "tweet_id": tweet_id,
-        "sort_index": entry.get("sortIndex") or "0",
+        "sort_index": entry.get("sortIndex") or entry.get("sort_index") or "0",
         "author_id": author.get("author_id"),
         "text": text,
         "is_long": int(is_long),
         "lang": legacy.get("lang"),
-        "created_at": parse_created_at(legacy.get("created_at")),
-        "favorite_count": legacy.get("favorite_count") or 0,
-        "retweet_count": legacy.get("retweet_count") or 0,
-        "reply_count": legacy.get("reply_count") or 0,
-        "quote_count": legacy.get("quote_count") or 0,
-        "bookmark_count": legacy.get("bookmark_count") or 0,
+        "created_at": created_at(tweet),
+        "favorite_count": counts.get("favorite_count") or 0,
+        "retweet_count": counts.get("retweet_count") or 0,
+        "reply_count": counts.get("reply_count") or 0,
+        "quote_count": counts.get("quote_count") or 0,
+        "bookmark_count": counts.get("bookmark_count") or 0,
         "quoted_tweet_id": quoted.get("rest_id") if quoted else None,
         "quoted_text": quoted_text,
         **extract_article(tweet),
         "conversation_id": legacy.get("conversation_id_str"),
-        "reply_to_id": legacy.get("in_reply_to_status_id_str"),
+        "reply_to_id": legacy.get("in_reply_to_status_id_str")
+        or dig(tweet, "reply_to_results", "rest_id"),
         "url": f"https://x.com/{screen_name}/status/{tweet_id}",
     }
 

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import db
+from . import db, parse
 
 BUNDLE = Path(__file__).parent / "vendor" / "defuddle.bundle.js"
 
@@ -45,10 +45,6 @@ PARSE_JS = """(url) => {
 }"""
 
 SHEET = re.compile(r"https://docs\.google\.com/spreadsheets/d/[\w-]+")
-
-# X serves an article's real text inside these GraphQL operations. It is the
-# authoritative copy, and cheap to capture while the page loads anyway.
-ARTICLE_OPS = ("TweetResultByRestId", "TweetDetail")
 
 # An extraction below this share of the authoritative word count is truncated.
 TRUNCATION_RATIO = 0.7
@@ -177,23 +173,14 @@ def extract_x_article(page, url: str, tweet_id: str) -> Document:
 
     Never scroll. The article view mounts and unmounts surrounding page
     elements as you move, so scrolling makes the extraction worse rather than
-    fuller. The GraphQL copy of the text is captured in parallel and used to
-    prove the rendered extraction was not truncated.
+    fuller. The post page's HTML embeds the GraphQL copy of the text, which
+    proves the rendered extraction was not truncated.
     """
-    import json
-
     doc = Document(url=url, kind="x_article", tweet_id=tweet_id)
-    responses: list = []
-    handler = lambda r: (
-        responses.append(r)
-        if "/i/api/graphql/" in r.url
-        and r.url.split("?")[0].rstrip("/").split("/")[-1] in ARTICLE_OPS
-        else None
-    )
-    page.on("response", handler)
 
     try:
-        page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        response = page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        embedded = parse.embedded_responses(response.text()) if response else []
         page.wait_for_timeout(3_500)
         page.add_script_tag(path=str(BUNDLE))
         result = page.evaluate(PARSE_JS, url)
@@ -204,14 +191,7 @@ def extract_x_article(page, url: str, tweet_id: str) -> Document:
         doc.body = result.get("content") or ""
         doc.word_count = result.get("wordCount") or 0
 
-        truth = ""
-        for response in responses:
-            try:
-                candidate = article_text(json.loads(response.text()))
-            except Exception:
-                continue
-            if len(candidate) > len(truth):
-                truth = candidate
+        truth = max((article_text(payload) for payload in embedded), key=len, default="")
 
         if truth:
             expected = len(truth.split())
@@ -224,8 +204,6 @@ def extract_x_article(page, url: str, tweet_id: str) -> Document:
             doc.error = f"thin extraction ({doc.word_count} words)"
     except Exception as exc:
         doc.error = str(exc).splitlines()[0][:200]
-    finally:
-        page.remove_listener("response", handler)
 
     return doc
 

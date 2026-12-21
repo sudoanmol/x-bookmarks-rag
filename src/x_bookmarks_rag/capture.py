@@ -4,6 +4,10 @@ The browser makes its own requests and this module only listens. X signs each
 API call with an `x-client-transaction-id` header computed by obfuscated page
 JavaScript, so replaying cursors by hand is a moving target. Letting the app
 page for itself means nothing here ever needs signing.
+
+Since December 2026 x.com/i/bookmarks redirects to x.com/i/history, whose HTML
+embeds the first page. Scrolling fetches the rest from
+api.x.com/graphql/{queryId}/BookmarkTimeline.
 """
 
 from __future__ import annotations
@@ -19,16 +23,14 @@ from playwright.sync_api import Response, sync_playwright
 
 from . import config, db, parse, session
 
-# The query ID in /i/api/graphql/{queryId}/Bookmarks changes with every X
+# The query ID in /graphql/{queryId}/BookmarkTimeline changes with every X
 # frontend deploy. The operation name does not, so match only on that.
-OPERATION = "Bookmarks"
+OPERATION = "BookmarkTimeline"
 
 
 def is_bookmarks_response(response: Response) -> bool:
-    url = response.url
-    if "/i/api/graphql/" not in url:
-        return False
-    return url.split("?")[0].rstrip("/").endswith(f"/{OPERATION}")
+    path = response.url.split("?")[0].rstrip("/")
+    return "/graphql/" in path and path.endswith(f"/{OPERATION}")
 
 
 @dataclass
@@ -85,7 +87,8 @@ def capture(
 
         # Collect Response objects in the handler and read their bodies in the
         # main flow. Sync Playwright forbids blocking calls inside handlers.
-        collected: list[Response] = []
+        # The first page comes from the HTML, so it goes in as a dict.
+        collected: list[Response | dict] = []
         page.on(
             "response",
             lambda r: collected.append(r) if is_bookmarks_response(r) else None,
@@ -99,9 +102,12 @@ def capture(
             return len(collected) > seen
 
         try:
-            page.goto(config.BOOKMARKS_URL, wait_until="domcontentloaded")
+            document = page.goto(config.BOOKMARKS_URL, wait_until="domcontentloaded")
             page.wait_for_timeout(2500)
             session.assert_logged_in(page)
+            first = parse.embedded_page(document.text()) if document else None
+            if first:
+                collected.insert(0, first)
 
             if not wait_for_new(0, config.RESPONSE_TIMEOUT_MS):
                 session.assert_logged_in(page)
@@ -117,6 +123,9 @@ def capture(
                 while processed < len(collected):
                     response = collected[processed]
                     processed += 1
+                    if isinstance(response, dict):
+                        new_pages.append(response)
+                        continue
                     try:
                         new_pages.append(response.json())
                     except Exception:
