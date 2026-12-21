@@ -1,7 +1,7 @@
 """Back up what cannot be rebuilt, with whatever backup tool the user names.
 
 `backup` in config.toml is a command, such as
-`["restic", "-r", "/Volumes/Backup/xbm", "backup"]`. After a successful sync
+`["restic", "-r", "/Volumes/Backup/xbm", "backup"]`. After every sync
 this module makes a consistent copy of the live database, because a plain copy
 of a WAL SQLite file can be torn, then runs the command with the paths to save
 added to the end. With no command set, nothing is backed up.

@@ -154,7 +154,7 @@ The database holds captions, transcripts, and translations that took compute
 to make.
 
 Name any backup command in `~/.config/x-bookmarks/config.toml`. After every
-successful sync, `xbm sync` makes a consistent copy of the database and runs
+sync, even one where a stage failed, `xbm sync` makes a consistent copy of the database and runs
 the command with the paths to save added to the end. With no command set,
 nothing is backed up.
 

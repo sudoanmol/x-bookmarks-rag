@@ -546,9 +546,15 @@ Each of these cost real time. Do not rediscover them.
   (`exclude = [...]`, `translate = true`), read by `config.settings()`.
   `--no-*` flags add to it for one run. An excluded source is skipped at its
   stage and dropped from the index (vectors too), but stays in the database.
-- **Caption and transcribe never retry failures on their own**; only `--retry`
-  does. The usual failure is media deleted at X, which fails again.
-- **A successful sync runs the user's backup command, if one is set.**
+- **The weekly full walk retries every failed item** in replies, extract,
+  caption, and transcribe; other syncs leave failures alone, and `--retry`
+  forces it. Many failures are ours and later fixed in the code (a blocked
+  browser, a closed endpoint), so a fix reaches old failures within a week
+  without anyone running a command. On 2026-12-21 that was 106 pages and 1
+  photo, a few minutes.
+- **Every sync runs the user's backup command, if one is set,** even when a
+  stage failed: the other stages' work is worth keeping, and restic keeps the
+  earlier snapshots.
   `backup = [...]` in `config.toml` names any tool (restic in the README).
   `backup.run()` copies the live database with SQLite's backup API to
   `~/.cache/x-bookmarks/bookmarks.db` (a plain copy of a WAL file can be torn),

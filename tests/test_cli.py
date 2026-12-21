@@ -93,7 +93,7 @@ def test_a_backup_failure_does_not_fail_the_sync(stages, monkeypatch):
     assert "backup failed" in result.output
 
 
-def test_a_failed_sync_does_not_back_up(stages, monkeypatch):
+def test_a_failed_stage_still_backs_up(stages, monkeypatch):
     ran = []
 
     def boom():
@@ -101,8 +101,28 @@ def test_a_failed_sync_does_not_back_up(stages, monkeypatch):
 
     monkeypatch.setattr(cli, "_caption", boom)
     monkeypatch.setattr(cli, "_backup", lambda: ran.append(True))
-    CliRunner().invoke(cli.app, ["sync"])
-    assert ran == []
+    result = CliRunner().invoke(cli.app, ["sync"])
+    assert result.exit_code == 1
+    assert ran == [True]
+
+
+RETRYING = ("replies", "extract", "caption", "transcribe")
+
+
+def test_the_weekly_full_walk_retries_every_stage(stages):
+    # A fresh data folder has never walked in full, so the walk is due.
+    result = CliRunner().invoke(cli.app, ["sync"])
+    assert result.exit_code == 0, result.output
+    assert {name: kwargs.get("retry") for name, kwargs in stages if name in RETRYING} == dict.fromkeys(RETRYING, True)
+
+
+def test_an_ordinary_sync_leaves_failures_alone(stages):
+    conn = db.connect()
+    db.set_state(conn, "last_full_at", db.now_iso())
+    conn.close()
+    result = CliRunner().invoke(cli.app, ["sync"])
+    assert result.exit_code == 0, result.output
+    assert {name: kwargs.get("retry") for name, kwargs in stages if name in RETRYING} == dict.fromkeys(RETRYING, False)
 
 
 def test_the_schedule_is_a_daily_job_that_alerts_on_failure(tmp_path):

@@ -184,16 +184,23 @@ def _sync(
     conn = db.connect()
     if not full and not max_pages and sync_mod.full_due(conn):
         full = True
-        console.print("[dim]The last full walk was over a week ago, so this one walks every bookmark.[/dim]")
+        console.print(
+            "[dim]The last full walk was over a week ago, so this one walks every bookmark "
+            "and tries every failed item again.[/dim]"
+        )
     conn.close()
+    # A failure is often ours (a site that blocked the browser, a service X
+    # closed) and fixed in the code later, so the weekly walk retries them all.
+    # It costs a few minutes: on 2026-12-21, 106 pages and 1 photo.
+    retry = full
     kinds = {k for k, source in (("x_article", "article"), ("link", "link")) if source not in exclude}
     stages = [
         ("capture", lambda: _capture(full, max_pages, headed)),
         ("index", lambda: _index(exclude=exclude, translated=translate), index_early),
-        ("replies", _replies, "reply_to" not in exclude),
-        ("extract", lambda: _extract(kinds), bool(kinds)),
-        ("caption", _caption, "image" not in exclude),
-        ("transcribe", _transcribe, "video" not in exclude),
+        ("replies", lambda: _replies(retry=retry), "reply_to" not in exclude),
+        ("extract", lambda: _extract(kinds, retry=retry), bool(kinds)),
+        ("caption", lambda: _caption(retry=retry), "image" not in exclude),
+        ("transcribe", lambda: _transcribe(retry=retry), "video" not in exclude),
         ("translate", lambda: _translate(exclude), translate),
         ("index", lambda: _index(exclude=exclude, translated=translate)),
     ]
@@ -212,12 +219,13 @@ def _sync(
                 console.print(f"[red]{name} failed: {type(exc).__name__}: {exc}[/red]")
             failed.append(name)
     sync_mod.record(sync_finished_at=db.now_iso(), sync_stage="", sync_failed=",".join(failed))
-    if not failed:
-        # A backup problem must never fail an otherwise good sync.
-        try:
-            _backup()
-        except Exception as exc:
-            console.log(f"[red]backup failed: {type(exc).__name__}: {exc}[/red]")
+    # Back up even when a stage failed: what the other stages stored is worth
+    # keeping, and the backup keeps earlier snapshots. A backup problem must
+    # never fail an otherwise good sync.
+    try:
+        _backup()
+    except Exception as exc:
+        console.log(f"[red]backup failed: {type(exc).__name__}: {exc}[/red]")
     if failed:
         console.print(f"[red]Failed stages: {', '.join(failed)}[/red]")
         raise typer.Exit(1)
@@ -371,8 +379,7 @@ def _extract(kinds: set[str], limit: int | None = None, retry: bool = False) -> 
     console.print(f"[dim]{articles} articles, {len(jobs) - articles} links[/dim]")
 
     def on_progress(done: int, total: int, doc) -> None:
-        failed = doc.error and not doc.body
-        mark = f"[red]x {escape(doc.error)}[/red]" if failed else f"[green]ok[/green] {doc.word_count:,} words"
+        mark = f"[red]x {escape(doc.error)}[/red]" if doc.failed else f"[green]ok[/green] {doc.word_count:,} words"
         console.log(f"{done}/{total} {escape(doc.url)} {mark}")
 
     tally = extract_mod.run(conn, jobs, on_progress=on_progress)

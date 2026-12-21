@@ -65,6 +65,12 @@ class Document:
     lang: str | None = None
     error: str | None = None
 
+    @property
+    def failed(self) -> bool:
+        """Nothing readable came back. A short render rescued by the GraphQL
+        text carries an error too, but it is a whole document."""
+        return bool(self.error) and self.word_count < THIN_WORDS
+
 
 def looks_like_a_file(url: str) -> bool:
     """Binary targets make the browser download instead of render."""
@@ -317,7 +323,7 @@ def run(conn: sqlite3.Connection, jobs: list[Job], *, on_progress=None) -> dict[
 
     def report(doc: Document) -> None:
         with lock:
-            tally["failed" if doc.error and not doc.body else "ok"] += 1
+            tally["failed" if doc.failed else "ok"] += 1
             done[0] += 1
             if on_progress:
                 on_progress(done[0], total, doc)
