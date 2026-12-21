@@ -80,17 +80,26 @@ def test_normalize_records_which_post_a_reply_answers(workspace):
     assert [(j.tweet_id, j.parent_id) for j in replies.pending(workspace)] == [("1001", "900")]
 
 
+def fx(text: str, *, handle: str = "carol") -> dict:
+    """Shaped like an api.fxtwitter.com/i/status/<id> answer."""
+    return {"code": 200, "message": "OK", "tweet": {"id": "900", "text": text, "author": {"screen_name": handle}}}
+
+
+def asked_id(request) -> str:
+    return request.url.path.rsplit("/", 1)[-1]
+
+
 def test_a_fetched_parent_feeds_search_and_get_bookmark(workspace, monkeypatch):
     seen = []
 
     def handler(request):
-        seen.append(request.url.params["id"])
-        return httpx.Response(200, json=answer("@alice What do you use for evals?", start=7))
+        seen.append((request.url.host, asked_id(request)))
+        return httpx.Response(200, json=fx("What do you use for evals?"))
 
     tally = replies.run(workspace, replies.pending(workspace), client=client(handler))
     assert tally == {"ok": 1, "failed": 0}
-    assert seen == ["900"]
-    assert replies.raw_path("900").exists()
+    assert seen == [("api.fxtwitter.com", "900")]
+    assert replies.full_path("900").exists()
     assert replies.pending(workspace) == []
 
     # A rebuild keeps what was fetched.
@@ -111,11 +120,13 @@ def test_a_fetched_parent_feeds_search_and_get_bookmark(workspace, monkeypatch):
 
 
 def test_a_missing_parent_is_tried_again_until_it_runs_out(workspace):
-    gone = client(lambda request: httpx.Response(404))
+    gone = client(lambda request: httpx.Response(404, json={"code": 404, "message": "NOT_FOUND", "tweet": None}))
     for _ in range(replies.MAX_ATTEMPTS):
         assert replies.run(workspace, replies.pending(workspace), client=gone) == {"ok": 0, "failed": 1}
     assert replies.pending(workspace) == []
     assert len(replies.pending(workspace, retry_failed=True)) == 1
+    error = workspace.execute("SELECT error FROM replies WHERE tweet_id = '1001'").fetchone()[0]
+    assert error == "no post: NOT_FOUND"
 
 
 def test_a_429_stops_the_stage(workspace):
@@ -129,7 +140,7 @@ def test_failures_in_a_row_stop_the_stage_without_costing_attempts(workspace):
     calls = []
 
     def handler(request):
-        calls.append(request.url.params["id"])
+        calls.append(asked_id(request))
         return httpx.Response(503)
 
     with pytest.raises(replies.Refused):
@@ -139,59 +150,34 @@ def test_failures_in_a_row_stop_the_stage_without_costing_attempts(workspace):
     assert sorted(attempts) == [0, 1]  # the request that stopped the stage is not counted
 
 
-def test_an_empty_answer_is_not_saved_as_fetched(workspace):
-    # Without a token the endpoint answers 200 with `{}`.
-    empty = client(lambda request: httpx.Response(200, json={}))
-    assert replies.run(workspace, replies.pending(workspace), client=empty) == {"ok": 0, "failed": 1}
-    assert not replies.raw_path("900").exists()
-    assert len(replies.pending(workspace)) == 1
+def test_an_answer_without_a_post_is_not_saved_as_fetched(workspace):
+    for answer_ in (httpx.Response(200, json={"code": 500}), httpx.Response(200, text="<!DOCTYPE html>")):
+        replies.run(workspace, replies.pending(workspace, retry_failed=True), client=client(lambda r, a=answer_: a))
+        assert not replies.full_path("900").exists()
+    assert len(replies.pending(workspace, retry_failed=True)) == 1
 
 
-def test_every_request_carries_a_token(workspace):
-    sent = []
-
-    def handler(request):
-        sent.append(dict(request.url.params))
-        return httpx.Response(200, json=answer("hi"))
-
-    replies.run(workspace, replies.pending(workspace), client=client(handler))
-    assert sent[0]["id"] == "900" and sent[0]["token"]
-    assert "0" not in replies.token("2125587951979553025") and "." not in replies.token("2125587951979553025")
-
-
-def test_a_long_parent_gets_its_full_text_from_fxtwitter(workspace):
-    cut = {**answer("The first 275 characters of a long post"), "note_tweet": {"id": "x"}}
-    full = {"code": 200, "tweet": {"text": "The first 275 characters of a long post, and the rest of it."}}
-    asked = []
-
-    def handler(request):
-        asked.append(request.url.host)
-        if request.url.host == "api.fxtwitter.com":
-            return httpx.Response(200, json=full)
-        return httpx.Response(200, json=cut)
-
-    replies.run(workspace, replies.pending(workspace), client=client(handler))
-    assert asked == ["cdn.syndication.twimg.com", "api.fxtwitter.com"]
-    text = workspace.execute("SELECT text FROM replies WHERE tweet_id = '1001'").fetchone()[0]
-    assert text.endswith("and the rest of it.")
+def test_a_post_with_no_text_is_still_fetched(workspace):
+    replies.run(workspace, replies.pending(workspace), client=client(lambda r: httpx.Response(200, json=fx(""))))
     assert replies.pending(workspace) == []
 
 
-def test_a_failed_full_text_keeps_the_cut_text_and_asks_again_next_time(workspace):
-    cut = {**answer("The cut text"), "note_tweet": {"id": "x"}}
+def test_answers_saved_from_the_embed_endpoint_still_count(workspace):
+    """Parents fetched before 2026-12-21 came from X's embed endpoint."""
+    replies.raw_path("900").parent.mkdir(parents=True, exist_ok=True)
+    replies.raw_path("900").write_text(json.dumps(answer("@alice Evals?", start=7)))
+    assert replies.pending(workspace) == []
+    replies.load(workspace)
+    row = workspace.execute("SELECT author, text FROM replies WHERE tweet_id = '1001'").fetchone()
+    assert tuple(row) == ("carol", "Evals?")
 
-    def handler(request):
-        if request.url.host == "api.fxtwitter.com":
-            return httpx.Response(200, text="<!DOCTYPE html>")  # how a missing post looks
-        return httpx.Response(200, json=cut)
 
-    replies.run(workspace, replies.pending(workspace), client=client(handler))
-    row = workspace.execute("SELECT text, attempts, error FROM replies WHERE tweet_id = '1001'").fetchone()
-    assert tuple(row) == ("The cut text", 1, None)
+def test_a_cut_embed_answer_still_gets_fxtwitter_full_text(workspace):
+    cut = {**answer("The first 275 characters of a long post"), "note_tweet": {"id": "x"}}
+    replies.raw_path("900").parent.mkdir(parents=True, exist_ok=True)
+    replies.raw_path("900").write_text(json.dumps(cut))
     [job] = replies.pending(workspace)
-
-    # Next sync: only FxTwitter is asked, and the parent's attempts stay.
-    later = client(lambda request: httpx.Response(200, json={"tweet": {"text": "The whole text"}}))
-    replies.run(workspace, [job], client=later)
-    row = workspace.execute("SELECT text, attempts FROM replies WHERE tweet_id = '1001'").fetchone()
-    assert tuple(row) == ("The whole text", 1)
+    replies.run(workspace, [job], client=client(lambda r: httpx.Response(200, json=fx("The whole long post."))))
+    text = workspace.execute("SELECT text FROM replies WHERE tweet_id = '1001'").fetchone()[0]
+    assert text == "The whole long post."
+    assert replies.pending(workspace) == []

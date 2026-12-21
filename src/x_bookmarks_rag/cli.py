@@ -394,7 +394,7 @@ def _replies(limit: int | None = None, retry: bool = False) -> None:
         console.print("[green]Every reply has the post it answers.[/green]")
         conn.close()
         return
-    console.print(f"[dim]{len(jobs)} replies to fetch the post above from X's public embed endpoint, without the login[/dim]")
+    console.print(f"[dim]{len(jobs)} replies to fetch the post above from FxTwitter, without the login[/dim]")
 
     def on_progress(done: int, total: int, job, error: str | None) -> None:
         mark = f"[red]x {escape(error)}[/red]" if error else "[green]ok[/green]"
@@ -517,7 +517,7 @@ def extract(limit: int = Limit, retry: bool = Retry) -> None:
 
 @app.command(rich_help_panel="Pipeline stages")
 def replies(limit: int = Limit, retry: bool = Retry) -> None:
-    """Fetch the post each bookmarked reply answers, from X's public embed endpoint (no login)."""
+    """Fetch the post each bookmarked reply answers, from FxTwitter (no login)."""
     _replies(limit, retry)
 
 

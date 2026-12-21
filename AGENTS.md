@@ -118,7 +118,7 @@ X GraphQL  ->  capture  ->  raw pages (JSON on disk)
 | `caption.py` | Captions photos in Ollama, or in a Modal app (vLLM on one H100). |
 | `transcribe.py` | Whisper through MLX behind a voice detector, or a Modal app (faster-whisper on up to 8 L4s). Writes `documents` rows. |
 | `translate.py` | Picks foreign chunks, translates them in Ollama, caches by text hash. |
-| `replies.py` | Fetches the post each bookmarked reply answers from X's public embed endpoint, and a long one's full text from FxTwitter, with no cookies. Saves both answers to `data/raw/replies/`. |
+| `replies.py` | Fetches the post each bookmarked reply answers from FxTwitter, with no cookies, and saves the answer to `data/raw/replies/`. Still reads the embed endpoint's answers saved before 2026-12-21. |
 | `chunk.py` | Turns rows, documents, and captions into embeddable pieces. |
 | `embed.py` | Ollama calls. Asymmetric prefixes (§6, lesson 13). |
 | `index.py` | Builds `chunks`, `chunk_vec`, `chunk_fts`. Owns the vec0 connection. |
@@ -298,6 +298,11 @@ to 0.714 (one link query swapped with a near duplicate, inside the noise),
 graded nDCG@10 0.686 to 0.685, and a query about the parent's words finds
 the reply first.
 
+On 2026-12-21 X closed the embed endpoint: it answered `{"error":"Forbidden."}`
+for every post, and react-tweet's own server on Vercel got the same, so it was
+not this address. Parents now come from FxTwitter alone, one request each.
+The 141 answers already saved from the endpoint still derive their rows.
+
 **YouTube speech is not captured.** yt-dlp got HTTP 429 fetching captions on the
 first request, so a fix needs more than a caption fetch.
 
@@ -476,9 +481,10 @@ Each of these cost real time. Do not rediscover them.
     captured before an un-bookmark still lists the post. `upsert_bookmark`
     clears `removed_at` only when the page is newer than the removal; a
     rebuild on 2026-12-11 had brought 10 removed bookmarks back.
-39. **X's embed endpoint answers `{}` with HTTP 200 when `token` is missing.**
-    Any value works; `replies.token` computes the one react-tweet sends. Check
-    the body, not the status: an empty answer is a failure, never "fetched".
+39. **Check an answer's body, not its status.** X's embed endpoint (closed
+    2026-12-21) answered `{}` with HTTP 200 to a bad request, and FxTwitter
+    answers a missing post with JSON `{"code": 404, "message": "NOT_FOUND"}`.
+    `replies.fetch` saves only an answer that holds a post.
 40. **Each agent's own `mcp add` writes its config; only Claude Code refuses
     to overwrite.** `claude mcp add` fails when the name exists, so setup
     removes it first. Codex, pi (`pi mcp add`, built in since 1.7) and
