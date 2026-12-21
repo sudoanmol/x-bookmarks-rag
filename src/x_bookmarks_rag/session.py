@@ -30,21 +30,30 @@ def session_exists() -> bool:
     return config.STATE_PATH.is_file()
 
 
-def _launch(pw: Playwright, headless: bool) -> Browser:
-    """Prefer the real Chrome install; fall back to bundled Chromium."""
+def launch(pw: Playwright, headless: bool) -> Browser:
+    """Prefer the real Chrome install; fall back to bundled Chromium.
+
+    Every browser here launches through this. X answers Playwright's own
+    headless shell with HTTP 403 on post pages, and job boards behind bot
+    checks send it a 403 with a binary body ("Download is starting"). Real
+    Chrome also does not break when a Playwright upgrade wants a browser build
+    that is not downloaded yet."""
     try:
         return pw.chromium.launch(channel="chrome", headless=headless, args=LAUNCH_ARGS)
     except Exception:
         return pw.chromium.launch(headless=headless, args=LAUNCH_ARGS)
 
 
-def _new_context(browser: Browser, *, with_state: bool) -> BrowserContext:
+def new_context(browser: Browser, *, with_state: bool, **options) -> BrowserContext:
+    """A context that looks like the owner's Chrome. Headless Chrome names
+    itself `HeadlessChrome` in its user agent, which sites block."""
     return browser.new_context(
         storage_state=str(config.STATE_PATH) if with_state else None,
         user_agent=UA_MACOS_CHROME,
         viewport={"width": 1440, "height": 900},
         locale="en-US",
         timezone_id="America/Phoenix",
+        **options,
     )
 
 
@@ -56,8 +65,8 @@ def save_state(context: BrowserContext) -> None:
 
 def login(pw: Playwright) -> None:
     """Open a visible browser and wait for the user to sign in."""
-    browser = _launch(pw, headless=False)
-    context = _new_context(browser, with_state=False)
+    browser = launch(pw, headless=False)
+    context = new_context(browser, with_state=False)
     page = context.new_page()
     page.goto(config.LOGIN_URL, wait_until="domcontentloaded")
 
@@ -79,8 +88,8 @@ def open_session(pw: Playwright, headless: bool = True) -> tuple[Browser, Browse
     """Open a browser using the saved session."""
     if not session_exists():
         raise SessionExpired("No saved session. Run `xbm login` first.")
-    browser = _launch(pw, headless=headless)
-    return browser, _new_context(browser, with_state=True)
+    browser = launch(pw, headless=headless)
+    return browser, new_context(browser, with_state=True)
 
 
 def assert_logged_in(page) -> None:

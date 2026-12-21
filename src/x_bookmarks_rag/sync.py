@@ -136,13 +136,15 @@ def _backup() -> str:
 
 
 def _browser() -> str:
-    """Launch the headless browser extract uses. A Playwright upgrade (say, a
-    `uv tool install --force`) wants a browser build that is not downloaded yet."""
+    """Launch the browser capture and extract use: Chrome, or else Playwright's
+    Chromium, whose build a Playwright upgrade may not have downloaded yet."""
     from playwright.sync_api import sync_playwright
+
+    from . import session
 
     try:
         with sync_playwright() as pw:
-            pw.chromium.launch(headless=True).close()
+            session.launch(pw, headless=True).close()
         return "ready"
     except Exception:
         fix = Path(sys.executable).with_name("playwright")

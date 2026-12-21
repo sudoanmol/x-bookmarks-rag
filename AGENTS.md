@@ -432,7 +432,10 @@ Each of these cost real time. Do not rediscover them.
     A `--force` reinstall can upgrade Playwright, which then wants a browser
     build that is not downloaded: every extract worker crashed on 2026-11-20.
     `xbm status` and `sync_status` launch the browser to catch this, and
-    `xbm setup` installs the build its own Playwright wants.
+    `xbm setup` installs the build its own Playwright wants. The owner's
+    `update` command upgrades the tool too: it did on 2026-12-21. Every browser
+    now launches real Chrome first (lesson 42), so a missing build only
+    matters if Chrome is gone.
 29. **A Google Sheet renders no readable text**, even at `/htmlview`. Public
     sheets export as CSV without a login, so `extract_sheet` skips the browser.
     It reads the first tab only, and private sheets fail with a 401.
@@ -500,6 +503,13 @@ Each of these cost real time. Do not rediscover them.
     Article's `content_state` is also in the post page's HTML now, with no
     `TweetDetail` call. The symptom was `stopped: no_first_page` with a valid
     login.
+42. **Launch every browser with `session.launch` and `session.new_context`.**
+    Playwright's headless shell says `HeadlessChrome` in its user agent: X
+    answers it with 403 on post pages, and Getro job boards send it a 403 with
+    a binary body, which Playwright reports as `Download is starting`. Real
+    Chrome with the macOS user agent loads both. Over 20 working and 20 failed
+    pages it matched or beat the old extraction (levels.fyi 3 to 173 words).
+
 ---
 
 ## 7. The CLI

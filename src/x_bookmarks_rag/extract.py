@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import db, parse
+from . import db, parse, session
 
 BUNDLE = Path(__file__).parent / "vendor" / "defuddle.bundle.js"
 
@@ -358,23 +358,16 @@ def _worker(jobs: list[Job], report) -> None:
     """
     from playwright.sync_api import sync_playwright
 
-    from . import config
-
     conn = connect()
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
+        browser = session.launch(pw, headless=True)
         contexts: dict[bool, object] = {}
         try:
             for job in jobs:
                 needs_session = job.kind == "x_article"
                 if needs_session not in contexts:
-                    contexts[needs_session] = browser.new_context(
-                        bypass_csp=True,
-                        **(
-                            {"storage_state": str(config.STATE_PATH)}
-                            if needs_session
-                            else {}
-                        ),
+                    contexts[needs_session] = session.new_context(
+                        browser, with_state=needs_session, bypass_csp=True
                     )
                 page = contexts[needs_session].new_page()
                 try:
