@@ -30,6 +30,7 @@ These come from the owner. They override your defaults.
 | Push only when the owner asks. | |
 | Do not add backward compatibility, fallbacks, or migrations. Remove the old path. | Owner's rule. See §6, lesson 11, for how schema changes are done here. |
 | Do not build speculative abstractions. Build the simplest thing that fully meets the requirement. | Owner's rule: "refuse to solve problems we don't have". |
+| Fix the class, not the case (owner, 2026-12-21: "generalized fixed over targetted fixes always!!"). A failure is one example: find every sibling and fix the shared layer. | A sync should need an agent only when something new breaks. |
 | Measure before you design. Look at the real data first. | Every good decision in this repo came from doing this. Every mistake came from skipping it. |
 
 ### The session file
