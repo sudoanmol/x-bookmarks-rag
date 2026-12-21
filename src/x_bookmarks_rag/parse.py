@@ -70,14 +70,59 @@ def dig(obj: Any, *keys: str, default: Any = None) -> Any:
     return obj
 
 
+def _instructions(page: dict) -> list | None:
+    """The bookmark timeline's instructions, under whichever `bookmark_timeline*`
+    key X uses (`bookmark_timeline_v2` since 2023), so a version bump in the
+    key does not hide the page."""
+    data = page.get("data") if isinstance(page, dict) else None
+    for key, value in (data or {}).items():
+        if key.startswith("bookmark_timeline"):
+            instructions = dig(value, "timeline", "instructions")
+            if isinstance(instructions, list):
+                return instructions
+    return None
+
+
+def is_bookmarks_page(page) -> bool:
+    """A Bookmarks response, recognised by what it holds rather than by the
+    request that brought it: X has renamed that request and moved its host."""
+    return _instructions(page) is not None
+
+
 def iter_entries(page: dict) -> Iterator[dict]:
     """Yield every timeline entry in a Bookmarks response."""
-    instructions = dig(page, "data", "bookmark_timeline_v2", "timeline", "instructions")
-    if not isinstance(instructions, list):
-        return
-    for instruction in instructions:
+    for instruction in _instructions(page) or []:
         for entry in instruction.get("entries") or []:
             yield entry
+
+
+GONE_TYPES = {"TweetTombstone", "TweetUnavailable"}
+
+
+def unreadable_entries(page: dict) -> list[str]:
+    """Entries that hold a post this parser cannot fully read.
+
+    Every one of the 11,594 post entries captured up to 2026-12-21, in both
+    shapes, reads with an id, a sort index, a date, and an author. One that
+    does not means X changed its format again, and capture must stop rather
+    than store holes or take a page it cannot read for the end of the list.
+    A deleted or withheld post is not a format change.
+    """
+    bad = []
+    for entry in iter_entries(page):
+        entry_id = entry.get("entryId") or entry.get("entry_id") or "?"
+        content = entry.get("content") or {}
+        if entry_id.startswith("cursor-") or content.get("cursorType") or content.get("cursor_type"):
+            continue
+        result = dig(content, "itemContent", "tweet_results", "result") or {}
+        if result.get("__typename") in GONE_TYPES:
+            continue
+        record = parse_entry(entry)
+        bookmark = (record or {}).get("bookmark") or {}
+        if not record or not bookmark.get("created_at") or bookmark.get("sort_index") in (None, "0") \
+                or not record["author"].get("screen_name"):
+            bad.append(entry_id)
+    return bad
 
 
 def embedded_responses(html_text: str) -> list[dict]:
@@ -93,10 +138,7 @@ def embedded_responses(html_text: str) -> list[dict]:
 
 def embedded_page(html_text: str) -> dict | None:
     """The first Bookmarks page, as the history page's HTML embeds it."""
-    return next(
-        (page for page in embedded_responses(html_text) if dig(page, "data", "bookmark_timeline_v2")),
-        None,
-    )
+    return next((page for page in embedded_responses(html_text) if is_bookmarks_page(page)), None)
 
 
 def bottom_cursor(page: dict) -> str | None:

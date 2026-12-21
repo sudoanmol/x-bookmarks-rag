@@ -323,14 +323,23 @@ def record_page(conn: sqlite3.Connection, path: str, run_id: str, entry_count: i
     )
 
 
+def live_count(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM bookmarks WHERE removed_at IS NULL").fetchone()[0]
+
+
+def missing_from(conn: sqlite3.Connection, seen_ids: set[str]) -> list[str]:
+    """Live bookmarks a full walk did not return."""
+    cur = conn.execute("SELECT tweet_id FROM bookmarks WHERE removed_at IS NULL")
+    return [r["tweet_id"] for r in cur.fetchall() if r["tweet_id"] not in seen_ids]
+
+
 def mark_removed(conn: sqlite3.Connection, seen_ids: set[str]) -> int:
     """After a full walk, soft-delete bookmarks that X no longer returns.
 
     Enrichment output is kept, so un-bookmarking never throws away paid work.
     """
     stamp = now_iso()
-    cur = conn.execute("SELECT tweet_id FROM bookmarks WHERE removed_at IS NULL")
-    missing = [r["tweet_id"] for r in cur.fetchall() if r["tweet_id"] not in seen_ids]
+    missing = missing_from(conn, seen_ids)
     conn.executemany(
         "UPDATE bookmarks SET removed_at = ? WHERE tweet_id = ?",
         [(stamp, tid) for tid in missing],

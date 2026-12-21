@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 from x_bookmarks_rag import parse
@@ -275,3 +277,62 @@ def test_embedded_page_is_read_from_the_history_html():
     assert parse.embedded_page(html_text) == fixtures.new_page()
     assert parse.embedded_responses(html_text)[0] == article
     assert parse.embedded_page("<html>signed out</html>") is None
+
+
+# --------------------------------------------------------------------------
+# Format changes are caught, not stored
+# --------------------------------------------------------------------------
+
+
+def _posts(page: dict) -> list[dict]:
+    return [e for e in parse.iter_entries(page) if not (e.get("entryId") or e.get("entry_id")).startswith("cursor-")]
+
+
+def test_both_shapes_read_cleanly():
+    assert parse.unreadable_entries(fixtures.page()) == []
+    assert parse.unreadable_entries(fixtures.new_page()) == []
+
+
+def _result(entry: dict) -> dict:
+    return entry["content"]["itemContent"]["tweet_results"]["result"]
+
+
+def _real_tweet(entry: dict) -> dict:
+    result = _result(entry)
+    return result.get("tweet") or result
+
+
+# Each is a way X could move a field the parser needs.
+FORMAT_CHANGES = {
+    "date moved": lambda e: (_real_tweet(e).pop("details", None), (_real_tweet(e).get("legacy") or {}).pop("created_at", None)),
+    "author moved": lambda e: _real_tweet(e)["core"].pop("user_results"),
+    "sort index renamed": lambda e: (e.pop("sortIndex", None), e.pop("sort_index", None), e.__setitem__("sortKey", "5")),
+    "post moved": lambda e: e["content"]["itemContent"].__setitem__("post_results", e["content"]["itemContent"].pop("tweet_results")),
+    "item type renamed": lambda e: (e["content"]["itemContent"].pop("itemType", None), e["content"]["itemContent"].__setitem__("__typename", "TimelinePost")),
+}
+
+
+@pytest.mark.parametrize("change", FORMAT_CHANGES)
+@pytest.mark.parametrize("make_page", [fixtures.page, fixtures.new_page], ids=["old shape", "new shape"])
+def test_every_post_with_a_moved_field_is_flagged(make_page, change):
+    page = copy.deepcopy(make_page())
+    posts = _posts(page)
+    for entry in posts:
+        FORMAT_CHANGES[change](entry)
+    assert len(parse.unreadable_entries(page)) == len(posts)
+
+
+def test_a_deleted_post_is_not_a_format_change():
+    page = copy.deepcopy(fixtures.new_page())
+    _posts(page)[0]["content"]["itemContent"]["tweet_results"]["result"] = {"__typename": "TweetTombstone"}
+    assert parse.unreadable_entries(page) == []
+
+
+def test_bookmark_pages_are_recognised_by_content():
+    page = copy.deepcopy(fixtures.new_page())
+    assert parse.is_bookmarks_page(page)
+    page["data"]["bookmark_timeline_v3"] = page["data"].pop("bookmark_timeline_v2")
+    assert parse.is_bookmarks_page(page) and len(list(parse.iter_entries(page))) == 4
+    assert not parse.is_bookmarks_page({"data": {"home_timeline": {"timeline": {"instructions": []}}}})
+    assert not parse.is_bookmarks_page({"data": {"viewer": {}}})
+    assert not parse.is_bookmarks_page([1, 2])

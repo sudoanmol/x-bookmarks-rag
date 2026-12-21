@@ -45,7 +45,13 @@ def login() -> None:
     console.print(f"[green]Session saved to {config.STATE_PATH} (mode 0600).[/green]")
 
 
-def _capture(full: bool, max_pages: int, headed: bool) -> None:
+# A full walk marks what it did not see as removed. Weekly walks removed 2 to 5;
+# far more means the walk missed bookmarks, not that the owner dropped them.
+MAX_REMOVALS = 25
+MAX_REMOVED_SHARE = 0.05
+
+
+def _capture(full: bool, max_pages: int, headed: bool, accept_removals: bool = False) -> None:
     """Capture new bookmarks, then load them into the database."""
     if not session.session_exists():
         console.print("[red]No saved session. Run `xbm login` first.[/red]")
@@ -92,6 +98,15 @@ def _capture(full: bool, max_pages: int, headed: bool) -> None:
     # Only a walk that reached the end saw every bookmark. One cut short would
     # mark everything it never reached as removed.
     if full and result.stop_reason == "end_of_list":
+        missing = db.missing_from(conn, loaded.seen_ids)
+        live = db.live_count(conn)
+        if len(missing) > max(MAX_REMOVALS, live * MAX_REMOVED_SHARE) and not accept_removals:
+            conn.close()
+            raise RuntimeError(
+                f"The full walk saw {len(loaded.seen_ids):,} bookmarks and would mark {len(missing):,} "
+                f"of {live:,} removed, more than any real week. Nothing was marked. If you did "
+                "un-bookmark them, run `xbm capture --full --accept-removals`."
+            )
         removed = db.mark_removed(conn, loaded.seen_ids)
         if removed:
             console.print(f"[yellow]Marked {removed} bookmarks as removed.[/yellow]")
@@ -291,9 +306,12 @@ def capture(
     full: bool = typer.Option(False, "--full", help="Walk every bookmark and detect removals."),
     max_pages: int = typer.Option(0, "--max-pages", help="Stop after N pages. 0 means no limit."),
     headed: bool = typer.Option(False, "--headed", help="Show the browser window."),
+    accept_removals: bool = typer.Option(
+        False, "--accept-removals", help="Mark removed however many bookmarks a full walk did not see."
+    ),
 ) -> None:
     """Capture new bookmarks only. No enrichment, no index."""
-    _capture(full, max_pages, headed)
+    _capture(full, max_pages, headed, accept_removals)
 
 
 @app.command(rich_help_panel="Maintenance")

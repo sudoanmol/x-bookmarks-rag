@@ -69,7 +69,7 @@ uv run xbm schedule   # install the launchd job for a daily sync (--hour)
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as the data folder (--replace)
 
-uv run pytest -q      # 230 tests, all offline, ~2s
+uv run pytest -q      # 249 tests, all offline, ~2s
 ```
 
 `xbm setup` installs and starts everything the chosen sources need: Ollama
@@ -449,7 +449,9 @@ Each of these cost real time. Do not rediscover them.
     by a hash of the chunk text, so editing the text would discard them.
 31. **Only a full walk that reached the end may mark removals.** One cut short
     (timeout, `--max-pages`) used to soft-delete every bookmark it never
-    reached. `_capture` now checks `stop_reason == "end_of_list"`.
+    reached. `_capture` now checks `stop_reason == "end_of_list"`. The real
+    end is a page with no posts; scrolling that stops loading is `stalled`,
+    never the end (lesson 43).
 32. **launchd starts jobs with a bare PATH** (`/usr/bin:/bin:/usr/sbin:/sbin`),
     which has no Homebrew `ffprobe`. `xbm schedule` writes Homebrew's folder
     into the job's `EnvironmentVariables`.
@@ -516,6 +518,20 @@ Each of these cost real time. Do not rediscover them.
     a binary body, which Playwright reports as `Download is starting`. Real
     Chrome with the macOS user agent loads both. Over 20 working and 20 failed
     pages it matched or beat the old extraction (levels.fyi 3 to 173 words).
+43. **Capture guards against X's next change, not just this one.** Bookmark
+    pages are recognised by content (`parse.is_bookmarks_page`: any
+    `data.bookmark_timeline*` with instructions) in any GraphQL request on any
+    host, or any GraphQL response the page's HTML embeds, never by request
+    name or host. Capture reads a body only after `requestfinished`: X holds
+    some requests open for good (`earlyActiveUserRequestQuery`,
+    `live_pipeline/events`), and reading one hung capture on "Loading".
+    `parse.unreadable_entries` flags a post entry that does not read with an
+    id, sort index, date, and author; none of the 11,594 captured by
+    2026-12-21 does, and a deleted post is exempt. One flagged entry stops
+    capture with `FormatChanged` before anything is stored or removed. A full
+    walk that would mark more than 25 bookmarks or 5% removed (weekly walks
+    removed 2 to 5) stops too; `xbm capture --full --accept-removals` overrides
+    it. Each guard has a test that moves a field in both shapes.
 
 ---
 
@@ -675,7 +691,7 @@ not merge it or open post pages with the session without the owner's say.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 230 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 249 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

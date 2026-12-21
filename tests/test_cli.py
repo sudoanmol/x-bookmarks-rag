@@ -182,7 +182,9 @@ def test_sync_walks_everything_a_week_after_the_last_full_walk(stages, monkeypat
     assert walks == [True, False, True]
 
 
-@pytest.mark.parametrize(("stop", "marked"), [("end_of_list", 1), ("max_pages", 0), ("unknown", 0)])
+@pytest.mark.parametrize(
+    ("stop", "marked"), [("end_of_list", 1), ("max_pages", 0), ("stalled", 0), ("unknown", 0)]
+)
 def test_only_a_finished_full_walk_marks_removals(data_dir, monkeypatch, tmp_path, stop, marked):
     from x_bookmarks_rag import capture as capture_mod, normalize as normalize_mod, session
 
@@ -198,6 +200,29 @@ def test_only_a_finished_full_walk_marks_removals(data_dir, monkeypatch, tmp_pat
     cli._capture(full=True, max_pages=0, headed=False)
     assert len(calls) == marked
     assert (db.get_state(db.connect(), "last_full_at") is not None) == bool(marked)
+
+
+@pytest.mark.parametrize(("missing", "accept", "marked"), [(3, False, 1), (60, False, 0), (60, True, 1)])
+def test_a_walk_that_would_remove_too_many_marks_nothing(data_dir, monkeypatch, tmp_path, missing, accept, marked):
+    from x_bookmarks_rag import capture as capture_mod, normalize as normalize_mod, session
+
+    calls = []
+    monkeypatch.setattr(session, "session_exists", lambda: True)
+    monkeypatch.setattr(
+        capture_mod, "capture",
+        lambda **kw: capture_mod.CaptureResult("r", tmp_path, pages=1, max_sort_index=9, stop_reason="end_of_list"),
+    )
+    monkeypatch.setattr(normalize_mod, "normalize", lambda paths: normalize_mod.NormalizeResult(seen_ids={"1"}))
+    monkeypatch.setattr(db, "missing_from", lambda conn, seen: [str(i) for i in range(missing)])
+    monkeypatch.setattr(db, "live_count", lambda conn: 1000)
+    monkeypatch.setattr(db, "mark_removed", lambda conn, seen: calls.append(seen) or 0)
+
+    if marked:
+        cli._capture(full=True, max_pages=0, headed=False, accept_removals=accept)
+    else:
+        with pytest.raises(RuntimeError, match="--accept-removals"):
+            cli._capture(full=True, max_pages=0, headed=False, accept_removals=accept)
+    assert len(calls) == marked
 
 
 def test_settings_read_the_backup_command(settings_file):

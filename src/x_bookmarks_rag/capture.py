@@ -5,9 +5,12 @@ API call with an `x-client-transaction-id` header computed by obfuscated page
 JavaScript, so replaying cursors by hand is a moving target. Letting the app
 page for itself means nothing here ever needs signing.
 
-Since December 2026 x.com/i/bookmarks redirects to x.com/i/history, whose HTML
-embeds the first page. Scrolling fetches the rest from
-api.x.com/graphql/{queryId}/BookmarkTimeline.
+Pages are recognised by what they hold (`parse.is_bookmarks_page`), never by
+the request that brought them: in December 2026 x.com/i/bookmarks began
+redirecting to x.com/i/history, whose HTML embeds the first page, and
+scrolling moved from x.com/i/api/graphql/{id}/Bookmarks to
+api.x.com/graphql/{id}/BookmarkTimeline. Matching the request name broke
+capture; matching the content survives the next rename.
 """
 
 from __future__ import annotations
@@ -19,18 +22,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from playwright.sync_api import Response, sync_playwright
+from playwright.sync_api import Request, sync_playwright
 
 from . import config, db, parse, session
 
-# The query ID in /graphql/{queryId}/BookmarkTimeline changes with every X
-# frontend deploy. The operation name does not, so match only on that.
-OPERATION = "BookmarkTimeline"
 
 
-def is_bookmarks_response(response: Response) -> bool:
-    path = response.url.split("?")[0].rstrip("/")
-    return "/graphql/" in path and path.endswith(f"/{OPERATION}")
+class FormatChanged(RuntimeError):
+    """X sent posts the parser cannot read. Capture stops before storing them."""
+
+
+def maybe_bookmarks(request: Request) -> bool:
+    """A GraphQL request, on any host and under any operation name: where every
+    Bookmarks page has come from."""
+    return "/graphql/" in request.url.split("?")[0]
 
 
 @dataclass
@@ -85,57 +90,68 @@ def capture(
         browser, context = session.open_session(pw, headless=headless)
         page = context.new_page()
 
-        # Collect Response objects in the handler and read their bodies in the
-        # main flow. Sync Playwright forbids blocking calls inside handlers.
-        # The first page comes from the HTML, so it goes in as a dict.
-        collected: list[Response | dict] = []
-        page.on(
-            "response",
-            lambda r: collected.append(r) if is_bookmarks_response(r) else None,
-        )
+        # Collect finished requests in the handler and read their bodies in the
+        # main flow. Sync Playwright forbids blocking calls inside handlers, and
+        # only a finished request's body is safe to read: X holds some open for
+        # good (`earlyActiveUserRequestQuery`, `live_pipeline/events`), and
+        # reading one of those waits forever.
+        finished: list[Request] = []
+        page.on("requestfinished", lambda r: finished.append(r) if maybe_bookmarks(r) else None)
+        read = 0
+        waiting: list[dict] = []
 
-        def wait_for_new(seen: int, timeout_ms: int) -> bool:
+        def drain() -> None:
+            nonlocal read
+            while read < len(finished):
+                request = finished[read]
+                read += 1
+                try:
+                    payload = request.response().json()
+                except Exception:
+                    continue
+                if parse.is_bookmarks_page(payload):
+                    waiting.append(payload)
+
+        def wait_for_pages(timeout_ms: int) -> bool:
             waited = 0
-            while len(collected) <= seen and waited < timeout_ms:
+            drain()
+            while not waiting and waited < timeout_ms:
                 page.wait_for_timeout(250)
                 waited += 250
-            return len(collected) > seen
+                drain()
+            return bool(waiting)
 
         try:
             document = page.goto(config.BOOKMARKS_URL, wait_until="domcontentloaded")
             page.wait_for_timeout(2500)
             session.assert_logged_in(page)
-            first = parse.embedded_page(document.text()) if document else None
-            if first:
-                collected.insert(0, first)
+            # The first page may come inside the HTML instead of a request.
+            if document and (first := parse.embedded_page(document.text())):
+                waiting.append(first)
 
-            if not wait_for_new(0, config.RESPONSE_TIMEOUT_MS):
+            if not wait_for_pages(config.RESPONSE_TIMEOUT_MS):
                 session.assert_logged_in(page)
                 result.stop_reason = "no_first_page"
                 return result
 
-            processed = 0
             last_cursor: str | None = None
             stalls = 0
 
             while True:
-                new_pages = []
-                while processed < len(collected):
-                    response = collected[processed]
-                    processed += 1
-                    if isinstance(response, dict):
-                        new_pages.append(response)
-                        continue
-                    try:
-                        new_pages.append(response.json())
-                    except Exception:
-                        continue
+                drain()
+                new_pages, waiting[:] = list(waiting), []
 
                 hit_before = result.stop_reason == "watermark"
                 for payload in new_pages:
                     result.pages += 1
                     path = raw_dir / f"page-{result.pages:04d}.json"
                     path.write_text(json.dumps(payload), encoding="utf-8")
+                    if unreadable := parse.unreadable_entries(payload):
+                        raise FormatChanged(
+                            f"X changed its bookmarks format: {len(unreadable)} posts on page "
+                            f"{result.pages} could not be read (first: {unreadable[0]}). Nothing was "
+                            f"stored or marked removed. The page is saved at {path}."
+                        )
                     result.paths.append(path)
 
                     records = [
@@ -174,17 +190,17 @@ def capture(
                     result.stop_reason = "max_pages"
                     break
 
-                seen = len(collected)
                 _pace(page)
                 _scroll(page)
 
-                if not wait_for_new(seen, config.RESPONSE_TIMEOUT_MS):
+                if not wait_for_pages(config.RESPONSE_TIMEOUT_MS):
                     stalls += 1
                     if stalls >= 3:
-                        # X stopped fetching. Either the list ended or the page
-                        # is stuck; the cursor state above decides which.
+                        # X stopped fetching. The list's real end is a page with
+                        # no posts, handled above, so this is a stuck page: not
+                        # a clean end, so nothing is marked removed.
                         result.stop_reason = (
-                            "watermark" if result.stop_reason == "watermark" else "end_of_list"
+                            "watermark" if result.stop_reason == "watermark" else "stalled"
                         )
                         break
                 else:
