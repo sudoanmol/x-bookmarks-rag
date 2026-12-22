@@ -51,8 +51,9 @@ MAX_REMOVALS = 25
 MAX_REMOVED_SHARE = 0.05
 
 
-def _capture(full: bool, max_pages: int, headed: bool, accept_removals: bool = False) -> None:
-    """Capture new bookmarks, then load them into the database."""
+def _capture(full: bool, max_pages: int, headed: bool, accept_removals: bool = False) -> bool:
+    """Capture new bookmarks, then load them into the database. True if a full
+    walk reached the end."""
     if not session.session_exists():
         console.print("[red]No saved session. Run `xbm login` first.[/red]")
         raise typer.Exit(1)
@@ -97,7 +98,8 @@ def _capture(full: bool, max_pages: int, headed: bool, accept_removals: bool = F
     conn = db.connect()
     # Only a walk that reached the end saw every bookmark. One cut short would
     # mark everything it never reached as removed.
-    if full and result.stop_reason == "end_of_list":
+    walked = full and result.stop_reason == "end_of_list"
+    if walked:
         missing = db.missing_from(conn, loaded.seen_ids)
         live = db.live_count(conn)
         if len(missing) > max(MAX_REMOVALS, live * MAX_REMOVED_SHARE) and not accept_removals:
@@ -124,6 +126,7 @@ def _capture(full: bool, max_pages: int, headed: bool, accept_removals: bool = F
             "Run sync again to continue.[/yellow]"
         )
     conn.close()
+    return walked
 
 
 # Each flag skips its stage and keeps that content out of the index, on top
@@ -200,17 +203,24 @@ def _sync(
     if not full and not max_pages and sync_mod.full_due(conn):
         full = True
         console.print(
-            "[dim]The last full walk was over a week ago, so this one walks every bookmark "
-            "and tries every failed item again.[/dim]"
+            "[dim]The last full walk was over a week ago, so this one walks every bookmark. "
+            "If it reaches the end, every failed item is tried again.[/dim]"
         )
     conn.close()
     # A failure is often ours (a site that blocked the browser, a service X
     # closed) and fixed in the code later, so the weekly walk retries them all.
-    # It costs a few minutes: on 2026-12-21, 106 pages and 1 photo.
-    retry = full
+    # It costs a few minutes: on 2026-12-21, 106 pages and 1 photo. Only a walk
+    # that finished counts: an unfinished one is due again on the next sync, so
+    # an expired login would otherwise retry everything daily.
+    retry = False
+
+    def capture_stage() -> None:
+        nonlocal retry
+        retry = _capture(full, max_pages, headed)
+
     kinds = {k for k, source in (("x_article", "article"), ("link", "link")) if source not in exclude}
     stages = [
-        ("capture", lambda: _capture(full, max_pages, headed)),
+        ("capture", capture_stage),
         ("index", lambda: _index(exclude=exclude, translated=translate), index_early),
         ("replies", lambda: _replies(retry=retry), "reply_to" not in exclude),
         ("extract", lambda: _extract(kinds, retry=retry), bool(kinds)),

@@ -49,7 +49,7 @@ def ensure_dirs() -> None:
 class Settings:
     exclude: frozenset[str] = frozenset()
     translate: bool = True
-    # The backup command, run after a good sync with the paths to save added.
+    # The backup command, run after every sync with the paths to save added.
     # Empty means no backup.
     backup: tuple[str, ...] = ()
 

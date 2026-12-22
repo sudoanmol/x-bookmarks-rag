@@ -134,8 +134,8 @@ xbm index          # chunk and embed        (--rebuild)
 xbm normalize      # rebuild the database from raw pages
 ```
 
-A failed photo or video is not retried on its own, because the usual failure
-is media deleted at X. Pass `--retry`.
+Once a week, after a full walk of your bookmarks, `xbm sync` tries every failed
+item again. Pass `--retry` to do it now.
 
 ## Choosing what to index
 

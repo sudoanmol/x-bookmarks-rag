@@ -210,7 +210,7 @@ def to_html(segments: Iterable[tuple[float, float, str]]) -> str:
 
 def pending(conn: sqlite3.Connection, *, retry_failed: bool = False) -> list[Job]:
     """Videos never transcribed, plus failed ones when asked. Longest first, so
-    Modal containers finish together. A failure is not retried on its own:
+    Modal containers finish together. Only the weekly retry or `--retry` asks:
     the usual failure is a video deleted at X, which fails again."""
     failed = {
         r["url"]: bool(r["error"])

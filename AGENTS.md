@@ -69,7 +69,7 @@ uv run xbm schedule   # install the launchd job for a daily sync (--hour)
 uv run xbm backup     # run the backup command from config.toml now
 uv run xbm restore <folder>  # install a restored backup as the data folder (--replace)
 
-uv run pytest -q      # 249 tests, all offline, ~2s
+uv run pytest -q      # 352 tests, all offline, ~2s
 ```
 
 `xbm setup` installs and starts everything the chosen sources need: Ollama
@@ -562,12 +562,17 @@ Each of these cost real time. Do not rediscover them.
   (`exclude = [...]`, `translate = true`), read by `config.settings()`.
   `--no-*` flags add to it for one run. An excluded source is skipped at its
   stage and dropped from the index (vectors too), but stays in the database.
-- **The weekly full walk retries every failed item** in replies, extract,
-  caption, and transcribe; other syncs leave failures alone, and `--retry`
-  forces it. Many failures are ours and later fixed in the code (a blocked
-  browser, a closed endpoint), so a fix reaches old failures within a week
-  without anyone running a command. On 2026-12-21 that was 106 pages and 1
-  photo, a few minutes.
+- **A weekly full walk that reaches the end retries every failed item** in
+  replies, extract, caption, and transcribe, and `--retry` forces it. One cut
+  short retries nothing: it stays due, so an expired login would otherwise
+  retry everything daily. Other syncs give a failed reply or page one more
+  try. Many failures are ours and later fixed in the code (a blocked browser,
+  a closed endpoint), so a fix reaches old failures within a week without
+  anyone running a command. On 2026-12-21 that was 106 pages and 1 photo, a
+  few minutes.
+- **A page has failed when `extract.FAILED_SQL` says so, not when `error` is
+  set.** An article rescued from a short render keeps a note in `error`, and
+  refetching it could overwrite its full text with a login wall.
 - **Every sync runs the user's backup command, if one is set,** even when a
   stage failed: the other stages' work is worth keeping, and restic keeps the
   earlier snapshots.
@@ -691,7 +696,7 @@ not merge it or open post pages with the session without the owner's say.
 
 ## 10. How to verify your work
 
-- `uv run pytest -q` — 249 tests, all offline, about two seconds. Keep it that way.
+- `uv run pytest -q` — 352 tests, all offline, about two seconds. Keep it that way.
   Tests use synthetic GraphQL fixtures in `tests/fixtures.py` and stub
   `embed.embed_documents` / `embed.embed_query` with a deterministic vector.
 - Run a real query and read the passages:

@@ -39,8 +39,15 @@ def stages(monkeypatch, settings_file, data_dir):
             calls.append((name, kwargs))
         return run
 
-    for name in ("capture", "replies", "extract", "caption", "transcribe", "translate", "index"):
+    for name in ("replies", "extract", "caption", "transcribe", "translate", "index"):
         monkeypatch.setattr(cli, f"_{name}", stub(name))
+
+    def capture(full, max_pages, headed):
+        """A capture that works: a full walk reaches the end."""
+        calls.append(("capture", {}))
+        return full
+
+    monkeypatch.setattr(cli, "_capture", capture)
     # The backup step talks to restic; keep it out of the suite.
     monkeypatch.setattr(cli, "_backup", lambda: None)
     return calls
@@ -106,6 +113,7 @@ def test_a_failed_stage_still_backs_up(stages, monkeypatch):
     assert ran == [True]
 
 
+REAL_CAPTURE = cli._capture
 RETRYING = ("replies", "extract", "caption", "transcribe")
 
 
@@ -123,6 +131,31 @@ def test_an_ordinary_sync_leaves_failures_alone(stages):
     result = CliRunner().invoke(cli.app, ["sync"])
     assert result.exit_code == 0, result.output
     assert {name: kwargs.get("retry") for name, kwargs in stages if name in RETRYING} == dict.fromkeys(RETRYING, False)
+
+
+@pytest.mark.parametrize("ending", ["expired", "no_pages", "max_pages", "stalled", "unknown", "too_many_removals"])
+def test_a_full_walk_that_does_not_finish_retries_nothing(stages, monkeypatch, tmp_path, ending):
+    """An unfinished walk is due again on the next sync, so retrying after it
+    would refetch every failed item daily instead of weekly."""
+    from x_bookmarks_rag import capture as capture_mod, normalize as normalize_mod, session
+
+    def walk(**kwargs):
+        if ending == "expired":
+            raise session.SessionExpired("log in again")
+        stop = "end_of_list" if ending == "too_many_removals" else ending
+        return capture_mod.CaptureResult("r", tmp_path, pages=ending != "no_pages", stop_reason=stop)
+
+    monkeypatch.setattr(cli, "_capture", REAL_CAPTURE)
+    monkeypatch.setattr(session, "session_exists", lambda: True)
+    monkeypatch.setattr(capture_mod, "capture", walk)
+    monkeypatch.setattr(normalize_mod, "normalize", lambda paths: normalize_mod.NormalizeResult(seen_ids={"1"}))
+    monkeypatch.setattr(db, "missing_from", lambda conn, seen: ["2"] * 60)
+    monkeypatch.setattr(db, "live_count", lambda conn: 1000)
+
+    for _ in range(2):
+        stages.clear()
+        CliRunner().invoke(cli.app, ["sync"])
+        assert {name: kwargs.get("retry") for name, kwargs in stages if name in RETRYING} == dict.fromkeys(RETRYING, False)
 
 
 def test_the_schedule_is_a_daily_job_that_alerts_on_failure(tmp_path):
@@ -169,7 +202,7 @@ def test_only_one_sync_runs_at_a_time(stages):
 
 def test_sync_walks_everything_a_week_after_the_last_full_walk(stages, monkeypatch):
     walks = []
-    monkeypatch.setattr(cli, "_capture", lambda full, max_pages, headed: walks.append(full))
+    monkeypatch.setattr(cli, "_capture", lambda full, max_pages, headed: walks.append(full) or full)
     conn = db.connect()
 
     CliRunner().invoke(cli.app, ["sync"])  # never walked in full
@@ -197,7 +230,7 @@ def test_only_a_finished_full_walk_marks_removals(data_dir, monkeypatch, tmp_pat
     monkeypatch.setattr(normalize_mod, "normalize", lambda paths: normalize_mod.NormalizeResult(seen_ids={"1"}))
     monkeypatch.setattr(db, "mark_removed", lambda conn, seen: calls.append(seen) or 0)
 
-    cli._capture(full=True, max_pages=0, headed=False)
+    assert cli._capture(full=True, max_pages=0, headed=False) == bool(marked)
     assert len(calls) == marked
     assert (db.get_state(db.connect(), "last_full_at") is not None) == bool(marked)
 

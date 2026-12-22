@@ -196,8 +196,8 @@ def parse_caption(raw: str) -> str:
 def pending(conn: sqlite3.Connection, *, retry_failed: bool = False) -> list[Job]:
     """Photos never captioned, plus failed ones when asked.
 
-    A failure is not retried on its own: the usual failure is a photo deleted
-    at X, which fails again.
+    Only the weekly retry or `--retry` asks: the usual failure is a photo
+    deleted at X, which fails again.
     """
     failed = {r["media_key"]: bool(r["error"]) for r in conn.execute("SELECT media_key, error FROM captions")}
 
