@@ -156,13 +156,13 @@ def coverage(conn: sqlite3.Connection) -> dict[str, int]:
     def count(sql: str) -> int:
         return conn.execute(sql).fetchone()[0]
 
-    from .extract import READABLE_SQL
+    from .extract import FAILED_SQL, READABLE_SQL
 
     live = "JOIN bookmarks b USING(tweet_id) WHERE b.removed_at IS NULL"
     return {
         "bookmarks": count("SELECT COUNT(*) FROM bookmarks WHERE removed_at IS NULL"),
         "pages": count(f"SELECT COUNT(*) FROM documents d WHERE kind != 'video' AND {READABLE_SQL}"),
-        "failed_pages": count("SELECT COUNT(*) FROM documents WHERE kind != 'video' AND error IS NOT NULL"),
+        "failed_pages": count(f"SELECT COUNT(*) FROM documents d WHERE kind != 'video' AND {FAILED_SQL}"),
         "photos": count(f"SELECT COUNT(*) FROM media m {live} AND m.kind = 'photo'"),
         "captioned": count("SELECT COUNT(*) FROM captions WHERE error IS NULL AND text != ''"),
         "videos": count(f"SELECT COUNT(*) FROM media m {live} AND m.kind = 'video'"),

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from x_bookmarks_rag import extract, parse
+from x_bookmarks_rag import config, db, extract, parse
 
 
 # --------------------------------------------------------------------------
@@ -99,3 +99,70 @@ def test_a_sheet_becomes_one_paragraph_per_row():
     from x_bookmarks_rag.extract import sheet_html
 
     assert sheet_html('Name,,Site\n,,\n"A & B",,a.com\n') == "<p>Name | Site</p><p>A &amp; B | a.com</p>"
+
+
+# --------------------------------------------------------------------------
+# Retries. A refetch overwrites the row, so a document that is being served
+# must never be fetched again, whatever note it carries.
+# --------------------------------------------------------------------------
+
+POST = "https://x.com/alice/status/1"
+LINK = "https://example.com/a"
+
+
+@pytest.fixture
+def conn(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "bookmarks.db")
+    conn = db.connect()
+    conn.execute("INSERT INTO authors(author_id, screen_name) VALUES('a', 'alice')")
+    conn.execute(
+        "INSERT INTO bookmarks(tweet_id, sort_index, author_id, text, url, captured_at, last_seen_at, article_id)"
+        " VALUES('1', '1', 'a', 'post', ?, '2026', '2026', 'art')", (POST,),
+    )
+    conn.execute("INSERT INTO links(tweet_id, url) VALUES('1', ?)", (LINK,))
+    conn.commit()
+    yield conn
+    conn.close()
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("attempts", [1, 2, 9])
+@pytest.mark.parametrize("error", [None, "a note"])
+@pytest.mark.parametrize("words", [0, extract.THIN_WORDS - 1, extract.THIN_WORDS, 500])
+@pytest.mark.parametrize(("url", "kind"), [(POST, "x_article"), (LINK, "link")])
+def test_a_served_document_is_never_fetched_again(conn, url, kind, words, error, attempts, retry):
+    for _ in range(attempts):
+        extract.save(conn, extract.Document(url, kind, body="text", word_count=words, error=error))
+
+    fetching = url in {job.url for job in extract.pending(conn, retry_failed=retry)}
+    served = conn.execute(f"SELECT 1 FROM documents d WHERE url = ? AND {extract.READABLE_SQL}", (url,)).fetchone()
+    if served or not error:
+        assert not fetching
+    else:
+        assert fetching == (retry or attempts < extract.MAX_ATTEMPTS)
+
+
+def test_an_article_rescued_from_a_short_render_is_done(conn, monkeypatch):
+    class Page:
+        """Renders 5 words of an article whose HTML embeds all 500."""
+
+        def goto(self, *args, **kwargs):
+            return self
+
+        def text(self):
+            return ""
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def add_script_tag(self, path):
+            pass
+
+        def evaluate(self, js, url):
+            return {"content": "<p>only a few words here</p>", "wordCount": 5}
+
+    monkeypatch.setattr(parse, "embedded_responses", lambda html: [_payload([{"text": "word " * 500}])])
+    doc = extract.extract_x_article(Page(), POST, "1")
+    assert doc.word_count == 500 and not doc.failed
+    extract.save(conn, doc)
+    assert POST not in {job.url for job in extract.pending(conn, retry_failed=True)}

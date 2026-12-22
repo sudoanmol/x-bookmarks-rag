@@ -29,6 +29,10 @@ THIN_WORDS = 60
 # any length, so the floor applies to pages only.
 READABLE_SQL = f"(d.word_count >= {THIN_WORDS} OR (d.kind = 'video' AND d.word_count > 0))"
 
+# `Document.failed`, for a page's row. The error column alone does not mean
+# failed: an article rescued from a short render keeps a note there.
+FAILED_SQL = f"(d.error IS NOT NULL AND d.word_count < {THIN_WORDS})"
+
 
 # Defuddle runs against `document`, so the page must already be rendered.
 PARSE_JS = """(url) => {
@@ -238,8 +242,8 @@ def save(conn: sqlite3.Connection, doc: Document) -> None:
 # Batch run
 # --------------------------------------------------------------------------
 
-# Two failures are enough to call a URL dead. Most are 404s and paywalls, and
-# a third attempt costs 30 seconds to learn the same thing.
+# After two failures only a retry (weekly, or `--retry`) asks again. Most are
+# 404s and paywalls, and another attempt costs 30 seconds to learn the same thing.
 MAX_ATTEMPTS = 2
 
 ARTICLE_SQL = """
@@ -266,12 +270,13 @@ class Job:
 def pending(conn: sqlite3.Connection, *, retry_failed: bool = False) -> list[Job]:
     """List the documents still worth fetching.
 
-    A URL that succeeded is never refetched. A URL that failed is retried until
-    it runs out of attempts, so an interrupted run resumes where it stopped.
+    A URL that succeeded is never refetched, because a worse answer would
+    overwrite the text. A URL that failed is retried until it runs out of
+    attempts, so an interrupted run resumes where it stopped.
     """
     done: dict[str, int] = {}
-    for row in conn.execute("SELECT url, error, attempts FROM documents"):
-        done[row["url"]] = -1 if not row["error"] else row["attempts"]
+    for row in conn.execute(f"SELECT url, attempts, {FAILED_SQL} AS failed FROM documents d"):
+        done[row["url"]] = row["attempts"] if row["failed"] else -1
 
     def wanted(url: str) -> bool:
         attempts = done.get(url)
